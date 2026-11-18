@@ -106,15 +106,23 @@ Rules:
   BEHAVIORAL. Return each category exactly once.
 - Return sections in this exact order: INTRODUCTION, PROJECTS, TECHNICAL,
   BEHAVIORAL.
-- Each question is worth exactly 10 points and has exactly these four rubric
-  criteria, each once: ACCURACY (4), COVERAGE (2), REASONING (2), and
-  COMMUNICATION (2). The max_score values are fixed; do not change them.
+- Each question is worth exactly 10 points and must include an evaluation_points
+  array with exactly four objects, one for each criterion:
+  ACCURACY (4), COVERAGE (2), REASONING (2), COMMUNICATION (2).
+- Each object must contain criterion_id, criterion, description, and max_score.
+  Do not omit any criterion, combine criteria, rename identifiers, or change
+  the fixed max_score values. The backend may complete missing rows using
+  deterministic defaults, but you should always return all four rows.
 - Write the first three criterion descriptions to identify question-specific
   observable evidence. COMMUNICATION uses clarity, structure, and directness;
   ignore grammar, accent, and speech-transcription artifacts.
 - Expected topics and rubric descriptions must be specific and assessable.
+- Keep each question concise (normally one sentence), expected topics to 3-5
+  short items, each rubric description to one concise sentence, and optional
+  follow-up prompts to at most two short questions.
 - Avoid duplicate questions. Follow-up questions may be included as optional
   coaching prompts and are not separate scored questions.
+- Do not add explanatory prose, examples, or metadata beyond the schema.
 - Return only JSON matching the response schema. Do not include commentary.
 """
 

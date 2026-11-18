@@ -69,3 +69,12 @@ class LLMInvalidResponseError(LLMProviderError):
 
     http_status = 502
     public_message = "The AI provider returned an invalid response."
+
+
+class LLMOutputTruncatedError(LLMInvalidResponseError):
+    """The provider stopped generation at its configured output-token limit."""
+
+    public_message = (
+        "The AI model response was cut off. Increase its output-token budget "
+        "or reduce the requested response size."
+    )

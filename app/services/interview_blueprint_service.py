@@ -37,6 +37,7 @@ def generate_interview_blueprint(
         response_schema=InterviewBlueprintSchema,
         temperature=0.1,
         task="preparation",
+        max_output_tokens=settings.sarvam_blueprint_max_output_tokens,
     )
 
     if blueprint.duration_minutes != duration_minutes:

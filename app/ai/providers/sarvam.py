@@ -17,6 +17,7 @@ from app.ai.providers.errors import (
     LLMConfigurationError,
     LLMConnectionError,
     LLMInvalidResponseError,
+    LLMOutputTruncatedError,
     LLMQuotaExceededError,
     LLMRateLimitError,
     LLMRequestError,
@@ -59,6 +60,7 @@ class SarvamProvider:
         user_prompt: str,
         response_schema: type[T],
         temperature: float,
+        max_output_tokens: int | None = None,
     ) -> T:
         if not self._api_key:
             raise LLMConfigurationError(
@@ -69,6 +71,17 @@ class SarvamProvider:
         if not system_prompt.strip() or not user_prompt.strip():
             raise ValueError("System prompt and user prompt must not be empty.")
 
+        output_token_budget = (
+            self._max_output_tokens
+            if max_output_tokens is None
+            else max_output_tokens
+        )
+        if type(output_token_budget) is not int or not 1 <= output_token_budget <= 16384:
+            raise LLMConfigurationError(
+                "max_output_tokens must be an integer between 1 and 16384 "
+                "for the configured Token Factory plan."
+            )
+
         payload = {
             "model": model,
             "messages": [
@@ -76,7 +89,7 @@ class SarvamProvider:
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": temperature,
-            "max_tokens": self._max_output_tokens,
+            "max_tokens": output_token_budget,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -110,7 +123,23 @@ class SarvamProvider:
 
         try:
             response_data = response.json()
-            content = response_data["choices"][0]["message"]["content"]
+            choice = response_data["choices"][0]
+            finish_reason = choice.get("finish_reason")
+            if finish_reason == "length":
+                usage = response_data.get("usage") or {}
+                completion_tokens = usage.get("completion_tokens")
+                token_detail = (
+                    f" Provider reported {completion_tokens} completion tokens."
+                    if isinstance(completion_tokens, int)
+                    else ""
+                )
+                raise LLMOutputTruncatedError(
+                    "Sarvam stopped generation because max_tokens was reached "
+                    f"({output_token_budget}).{token_detail}"
+                )
+            content = choice["message"]["content"]
+        except LLMOutputTruncatedError:
+            raise
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise LLMInvalidResponseError(
                 "Sarvam returned an unexpected chat-completion response shape."

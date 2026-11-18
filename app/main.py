@@ -13,6 +13,9 @@ from app.api.v1.job_descriptions import router as job_description_router
 from app.api.v1.auth import router as auth_router
 
 from fastapi.middleware.cors import CORSMiddleware
+import logging
+
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -33,6 +36,12 @@ async def handle_llm_provider_error(
 ) -> JSONResponse:
     # Provider exception strings are kept in server logs; only a safe message
     # is returned to the client.
+    logger.error(
+        "LLM provider failure: %s: %s",
+        type(exc).__name__,
+        str(exc),
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
     return JSONResponse(
         status_code=exc.http_status,
         content={"detail": exc.public_message},

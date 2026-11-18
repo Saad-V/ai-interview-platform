@@ -8,6 +8,7 @@ from app.ai.providers.errors import (
     LLMAuthenticationError,
     LLMConfigurationError,
     LLMInvalidResponseError,
+    LLMOutputTruncatedError,
     LLMRateLimitError,
     LLMUnavailableError,
 )
@@ -208,3 +209,84 @@ def test_provider_registry_initializes_one_client_under_concurrency(monkeypatch)
     assert len(instances) == 1
     assert all(provider is instances[0] for provider in providers)
     registry.close()
+
+
+def test_sarvam_provider_reports_output_truncation_before_json_parsing():
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": '{"answer":"unfinished'},
+                    }
+                ],
+                "usage": {"completion_tokens": 128},
+            },
+        )
+
+    provider = _provider(handler)
+    try:
+        with pytest.raises(LLMOutputTruncatedError, match=r"max_tokens was reached \(128\)"):
+            provider.generate_structured_output(
+                model="sarvam-105b-conversations",
+                system_prompt="system",
+                user_prompt="user",
+                response_schema=ExampleOutput,
+                temperature=0.0,
+            )
+    finally:
+        provider.close()
+
+
+def test_sarvam_provider_accepts_per_request_output_budget():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": '{"answer":"ok","confidence":90}'
+                        },
+                    }
+                ]
+            },
+        )
+
+    provider = _provider(handler)
+    try:
+        provider.generate_structured_output(
+            model="sarvam-105b-conversations",
+            system_prompt="system",
+            user_prompt="user",
+            response_schema=ExampleOutput,
+            temperature=0.0,
+            max_output_tokens=4096,
+        )
+    finally:
+        provider.close()
+
+    assert seen["payload"]["max_tokens"] == 4096
+
+
+def test_llm_gateway_forwards_explicit_output_budget(monkeypatch):
+    class FakeProvider:
+        def generate_structured_output(self, **kwargs):
+            return kwargs
+
+    monkeypatch.setattr(llm._registry, "_provider", FakeProvider())
+
+    result = llm.generate_structured_output(
+        system_prompt="system",
+        user_prompt="user",
+        response_schema=ExampleOutput,
+        max_output_tokens=4096,
+    )
+
+    assert result["max_output_tokens"] == 4096

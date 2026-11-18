@@ -81,7 +81,92 @@ class InterviewQuestionSchema(BaseModel):
     expected_topics: list[str] = Field(min_length=1)
     follow_up_questions: list[str] = Field(default_factory=list)
     max_score: int = Field(ge=QUESTION_MAX_SCORE, le=QUESTION_MAX_SCORE)
-    evaluation_points: list[EvaluationPointSchema] = Field(default_factory=list)
+    evaluation_points: list[EvaluationPointSchema] = Field(min_length=4, max_length=4)
+
+    @model_validator(mode="before")
+    @classmethod
+    def complete_backend_owned_rubric(cls, values):
+        """Fill omitted rubric rows from backend-owned scoring invariants.
+
+        The model may tailor criterion descriptions, but it does not own the
+        criterion set or point allocation. Missing rows are deterministically
+        completed so one omission does not invalidate an entire interview.
+        Duplicate rows are discarded after their first occurrence, while
+        unknown criterion IDs remain validation errors.
+        """
+        if not isinstance(values, dict):
+            return values
+
+        normalized = dict(values)
+        raw_points = normalized.get("evaluation_points") or []
+        if not isinstance(raw_points, list):
+            return values
+
+        question_text = str(normalized.get("question") or "the question")
+        raw_topics = normalized.get("expected_topics") or []
+        topics = [str(topic).strip() for topic in raw_topics if str(topic).strip()]
+        topic_summary = ", ".join(topics[:4]) or question_text
+
+        def fallback_description(criterion_id: str) -> str:
+            descriptions = {
+                "ACCURACY": (
+                    f"Assess technical correctness when explaining: {question_text}"
+                ),
+                "COVERAGE": (
+                    f"Assess whether the answer addresses these expected topics: {topic_summary}."
+                ),
+                "REASONING": (
+                    f"Assess the logic and justification used to answer: {question_text}"
+                ),
+                "COMMUNICATION": (
+                    f"Assess clarity, structure, and directness when answering: {question_text}"
+                ),
+            }
+            return descriptions[criterion_id]
+
+        seen: set[str] = set()
+        completed_points = []
+        for raw_point in raw_points:
+            if not isinstance(raw_point, dict):
+                completed_points.append(raw_point)
+                continue
+
+            point = dict(raw_point)
+            raw_id = point.get("criterion_id")
+            criterion_id = raw_id.value if isinstance(raw_id, RubricCriterionId) else raw_id
+            criterion_id = criterion_id.strip().upper() if isinstance(criterion_id, str) else criterion_id
+            if criterion_id not in RUBRIC_MAX_SCORES:
+                # Preserve it so Pydantic rejects unknown criterion IDs.
+                completed_points.append(point)
+                continue
+
+            criterion_id = str(criterion_id)
+            if criterion_id in seen:
+                continue
+            seen.add(criterion_id)
+            point["criterion_id"] = criterion_id
+            point["criterion"] = criterion_id.title()
+            # Criterion weights are owned by the application, never the LLM.
+            point["max_score"] = RUBRIC_MAX_SCORES[criterion_id]
+            description = point.get("description")
+            if not isinstance(description, str) or len(description.strip()) < 10:
+                point["description"] = fallback_description(criterion_id)
+            completed_points.append(point)
+
+        for criterion_id, maximum_score in RUBRIC_MAX_SCORES.items():
+            if criterion_id in seen:
+                continue
+            completed_points.append(
+                {
+                    "criterion_id": criterion_id,
+                    "criterion": criterion_id.title(),
+                    "description": fallback_description(criterion_id),
+                    "max_score": maximum_score,
+                }
+            )
+
+        normalized["evaluation_points"] = completed_points
+        return normalized
 
     @model_validator(mode="after")
     def validate_rubric(self):

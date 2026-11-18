@@ -1,5 +1,6 @@
 import pytest
 
+from app.ai.providers.errors import LLMInvalidResponseError
 from app.ai.schemas import AnswerEvaluationSchema, CriterionEvaluationSchema
 from app.core.interview_design import RubricCriterionId
 from app.services import answer_evaluation_service
@@ -87,7 +88,7 @@ def test_evaluate_answer_rejects_unverifiable_evidence(monkeypatch):
         lambda **_kwargs: evaluation,
     )
 
-    with pytest.raises(ValueError, match="must quote the candidate answer"):
+    with pytest.raises(LLMInvalidResponseError, match="could not be verified"):
         answer_evaluation_service.evaluate_answer(
             question=_question(),
             candidate_answer="I used foreign keys to enforce integrity.",
@@ -103,8 +104,73 @@ def test_evaluate_answer_rejects_points_without_evidence(monkeypatch):
         lambda **_kwargs: evaluation,
     )
 
-    with pytest.raises(ValueError, match="cannot receive points without answer evidence"):
+    with pytest.raises(LLMInvalidResponseError, match="could not be verified"):
         answer_evaluation_service.evaluate_answer(
             question=_question(),
             candidate_answer="No database detail.",
+        )
+
+
+def test_evaluate_answer_accepts_multiple_verbatim_coverage_excerpts(monkeypatch):
+    evaluation = _evaluation()
+    evaluation.criteria[1].evidence = (
+        "I used foreign keys... to enforce integrity."
+    )
+    monkeypatch.setattr(
+        answer_evaluation_service,
+        "generate_structured_output",
+        lambda **_kwargs: evaluation,
+    )
+
+    result = answer_evaluation_service.evaluate_answer(
+        question=_question(),
+        candidate_answer="I used foreign keys to enforce integrity.",
+    )
+
+    assert result.criteria[1].evidence == (
+        "I used foreign keys... to enforce integrity."
+    )
+
+
+def test_evaluate_answer_retries_invalid_evidence_once(monkeypatch):
+    invalid = _evaluation()
+    invalid.criteria[1].evidence = "The candidate covered all expected concepts."
+    valid = _evaluation()
+    calls = []
+
+    def fake_generate(**kwargs):
+        calls.append(kwargs)
+        return invalid if len(calls) == 1 else valid
+
+    monkeypatch.setattr(
+        answer_evaluation_service,
+        "generate_structured_output",
+        fake_generate,
+    )
+
+    result = answer_evaluation_service.evaluate_answer(
+        question=_question(),
+        candidate_answer="I used foreign keys to enforce integrity.",
+    )
+
+    assert result.awarded_score == 7
+    assert len(calls) == 2
+    assert "COVERAGE" in calls[1]["user_prompt"]
+
+
+def test_evaluate_answer_rejects_evidence_excerpts_out_of_order(monkeypatch):
+    evaluation = _evaluation()
+    evaluation.criteria[1].evidence = (
+        "to enforce integrity... I used foreign keys"
+    )
+    monkeypatch.setattr(
+        answer_evaluation_service,
+        "generate_structured_output",
+        lambda **_kwargs: evaluation,
+    )
+
+    with pytest.raises(LLMInvalidResponseError):
+        answer_evaluation_service.evaluate_answer(
+            question=_question(),
+            candidate_answer="I used foreign keys to enforce integrity.",
         )

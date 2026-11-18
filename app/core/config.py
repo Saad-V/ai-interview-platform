@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     sarvam_report_model: str | None = None
     sarvam_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     sarvam_max_output_tokens: int = Field(default=2048, gt=0, le=16384)
+    # Blueprints contain several questions and a rubric for each one. Keep a
+    # separate, larger budget so shorter profile/evaluation calls stay cheap.
+    # 4096 is compatible with Sarvam's documented Starter-plan chat ceiling.
+    sarvam_blueprint_max_output_tokens: int = Field(default=4096, gt=0, le=16384)
     libreoffice_path: str | None = None
     document_conversion_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     jwt_secret_key: str | None = None

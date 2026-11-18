@@ -67,6 +67,7 @@ def generate_structured_output(
     response_schema: type[T],
     temperature: float = 0.2,
     task: ModelTask = "default",
+    max_output_tokens: int | None = None,
 ) -> T:
     """Generate and validate a Pydantic response through the configured provider."""
     provider = _registry.get()
@@ -77,6 +78,7 @@ def generate_structured_output(
         user_prompt=user_prompt,
         response_schema=response_schema,
         temperature=temperature,
+        max_output_tokens=max_output_tokens,
     )
 
 

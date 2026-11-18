@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from app.ai.schemas import CandidateProfileSchema, InterviewBlueprintSchema, JobProfileSchema
 from app.core.enums import InterviewDifficulty
@@ -79,6 +80,7 @@ def test_generate_blueprint_validates_duration_and_difficulty(monkeypatch):
 
     assert result is expected
     assert captured["task"] == "preparation"
+    assert captured["max_output_tokens"] == interview_blueprint_service.settings.sarvam_blueprint_max_output_tokens
     assert captured["response_schema"] is InterviewBlueprintSchema
 
 
@@ -99,3 +101,50 @@ def test_generate_blueprint_fails_early_when_duration_does_not_match(monkeypatch
             duration_minutes=30,
             difficulty=InterviewDifficulty.EASY,
         )
+
+
+def test_blueprint_schema_completes_a_missing_rubric_criterion():
+    payload = _valid_blueprint_payload()
+    question = payload["sections"][0]["questions"][0]
+    question["evaluation_points"] = [
+        point
+        for point in question["evaluation_points"]
+        if point["criterion_id"] != "COVERAGE"
+    ]
+
+    blueprint = InterviewBlueprintSchema.model_validate(payload)
+    completed = blueprint.sections[0].questions[0].evaluation_points
+
+    assert len(completed) == 4
+    coverage = next(point for point in completed if point.criterion_id.value == "COVERAGE")
+    assert coverage.max_score == 2
+    assert coverage.criterion == "Coverage"
+    assert "expected topics" in coverage.description
+
+
+def test_blueprint_schema_uses_backend_owned_rubric_maximums():
+    payload = _valid_blueprint_payload()
+    question = payload["sections"][0]["questions"][0]
+    question["evaluation_points"][0]["max_score"] = 99
+
+    blueprint = InterviewBlueprintSchema.model_validate(payload)
+    accuracy = next(
+        point
+        for point in blueprint.sections[0].questions[0].evaluation_points
+        if point.criterion_id.value == "ACCURACY"
+    )
+
+    assert accuracy.max_score == 4
+
+
+def test_blueprint_schema_deduplicates_rows_and_completes_missing_criterion():
+    payload = _valid_blueprint_payload()
+    question = payload["sections"][0]["questions"][0]
+    question["evaluation_points"][1]["criterion_id"] = "ACCURACY"
+
+    blueprint = InterviewBlueprintSchema.model_validate(payload)
+    completed = blueprint.sections[0].questions[0].evaluation_points
+    criterion_ids = [point.criterion_id.value for point in completed]
+
+    assert len(criterion_ids) == 4
+    assert set(criterion_ids) == {"ACCURACY", "COVERAGE", "REASONING", "COMMUNICATION"}
