@@ -15,6 +15,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     setUser(null);
+    void authService.logout().catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -30,23 +31,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [logout]);
 
   useEffect(() => {
-    if (!localStorage.getItem(TOKEN_STORAGE_KEY)) {
-      setIsLoading(false);
-      return;
-    }
+    const accessToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+    const restoreSession = accessToken
+      ? authService.getCurrentUser()
+      : authService.refresh().then((response) => {
+          localStorage.setItem(TOKEN_STORAGE_KEY, response.access_token);
+          return response.user;
+        });
 
-    authService
-      .getCurrentUser()
+    restoreSession
       .then(setUser)
       .catch((error: unknown) => {
         if (axios.isAxiosError(error) && error.response?.status === 401) {
-          logout();
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
           return;
         }
-        setAuthError('Unable to validate your session. Check your connection and try again.');
+        if (accessToken) {
+          setAuthError('Unable to validate your session. Check your connection and try again.');
+        }
       })
       .finally(() => setIsLoading(false));
-  }, [logout]);
+  }, []);
 
   const acceptAuthResponse = (response: Awaited<ReturnType<typeof authService.login>>) => {
     localStorage.setItem(TOKEN_STORAGE_KEY, response.access_token);

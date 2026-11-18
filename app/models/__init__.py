@@ -7,3 +7,4 @@ from app.models.interview_blueprint import InterviewBlueprint
 from app.models.conversation_turn import ConversationTurn
 from app.models.report import Report
 from app.models.user import User
+from app.models.refresh_token import RefreshToken

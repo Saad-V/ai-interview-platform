@@ -1,0 +1,111 @@
+RAHUL MEHTA
+Bengaluru, Karnataka, India
+Email: rahul.mehta@example.com
+Phone: +91 90000 00000
+LinkedIn: https://linkedin.com/in/rahul-mehta-demo
+GitHub: https://github.com/rahul-mehta-demo
+
+PROFESSIONAL SUMMARY
+
+Final-year B.E. student specializing in Artificial Intelligence and Machine Learning with practical experience in Python backend development, machine learning, REST API development, and database management.
+
+Experienced in building ML-powered applications, integrating language models into applications, and developing backend services using FastAPI and PostgreSQL. Interested in developing scalable AI-powered products and production-ready software systems.
+
+EDUCATION
+
+Bachelor of Engineering – Artificial Intelligence and Machine Learning
+Bangalore Institute of Technology
+Bengaluru, Karnataka
+2022 – 2026
+
+CGPA: 8.85/10
+
+TECHNICAL SKILLS
+
+Programming Languages:
+Python, Java, JavaScript, SQL
+
+Backend Development:
+FastAPI, Flask, REST APIs, Node.js, Express.js
+
+Databases:
+PostgreSQL, MongoDB, SQLite
+
+Machine Learning:
+PyTorch, TensorFlow, Scikit-learn, Pandas, NumPy
+
+AI and LLM:
+Large Language Models, Retrieval-Augmented Generation (RAG), Prompt Engineering, Embeddings, LangChain, Hugging Face Transformers
+
+Frontend:
+React.js, HTML, CSS, Tailwind CSS
+
+Developer Tools:
+Git, GitHub, Postman, VS Code, Jupyter Notebook
+
+PROJECTS
+
+1. AI-Powered Financial Research Assistant
+
+Technologies: Python, FastAPI, PostgreSQL, LangChain, Sentence Transformers, React
+
+- Developed a financial research application that processes annual reports and quarterly financial statements of publicly listed companies.
+- Implemented a document ingestion pipeline to extract and preprocess text from PDF documents.
+- Developed a Retrieval-Augmented Generation pipeline using vector embeddings to retrieve relevant financial information.
+- Integrated an LLM to generate contextual answers to financial research questions.
+- Used PostgreSQL to store company information, document metadata, and user queries.
+- Implemented REST APIs using FastAPI for document upload, retrieval, and question answering.
+- Added source references to responses to improve traceability and reduce unsupported answers.
+
+2. Network Intrusion Detection System
+
+Technologies: Python, PyTorch, Scikit-learn, Pandas, FastAPI
+
+- Developed a machine learning-based network intrusion detection system using publicly available network traffic datasets.
+- Performed data preprocessing, feature selection, normalization, and exploratory data analysis.
+- Trained and evaluated classification models to identify malicious network traffic.
+- Achieved 94.2% accuracy on the held-out test dataset.
+- Built a REST API using FastAPI to expose model predictions.
+- Implemented basic logging to record prediction requests and model outputs.
+
+3. Campus Event Management Platform
+
+Technologies: React.js, Node.js, Express.js, MongoDB
+
+- Developed a web application for managing college events and student registrations.
+- Implemented REST APIs for event creation, registration, and participant management.
+- Integrated MongoDB for persistent storage.
+- Implemented JWT-based authentication and role-based access control.
+- Used Git and GitHub for source control and collaboration.
+
+INTERNSHIP EXPERIENCE
+
+Software Development Intern
+TechNova Solutions (XYZ Company)
+Bengaluru, India
+January 2026 – April 2026
+
+- Assisted in developing Python-based backend services.
+- Implemented REST API endpoints using FastAPI.
+- Worked with PostgreSQL to design database tables and write SQL queries.
+- Participated in code reviews and debugging activities.
+- Collaborated with frontend developers to integrate backend APIs.
+- Wrote unit tests for selected API endpoints using Pytest.
+- Assisted in documenting API specifications and implementation details.
+
+CERTIFICATIONS
+
+- Machine Learning Specialization – Coursera
+- Data Analytics with Python – NPTEL
+- Introduction to Generative AI – Google Cloud Skills Boost
+
+ADDITIONAL INFORMATION
+
+Current Location: Bengaluru, India
+Preferred Location: Bengaluru or Remote
+Availability: Immediate
+Employment Type: Full-time
+Experience: Fresher / Approximately 4 months internship experience
+
+Soft Skills:
+Problem Solving, Communication, Team Collaboration, Analytical Thinking, Adaptability

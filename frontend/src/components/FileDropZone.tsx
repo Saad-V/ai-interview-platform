@@ -118,7 +118,7 @@ export default function FileDropZone({
                 {isDragging ? 'Drop to add your file' : 'Drop a file here or browse'}
               </p>
               <p className="mt-1 text-xs text-text-muted">
-                PDF, DOC, DOCX or TXT
+                PDF, DOCX or TXT. Legacy DOC requires LibreOffice.
               </p>
             </div>
           </div>

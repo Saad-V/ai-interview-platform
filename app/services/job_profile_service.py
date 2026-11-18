@@ -15,6 +15,7 @@ def generate_job_profile(
         system_prompt=JOB_PROFILE_SYSTEM_PROMPT,
         user_prompt=user_prompt,
         response_schema=JobProfileSchema,
+        task="preparation",
     )
 
     return job_profile

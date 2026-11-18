@@ -1,0 +1,140 @@
+JOB TITLE: Junior AI/ML Backend Engineer
+
+COMPANY: XYZ Innovations
+
+LOCATION: Bengaluru, Karnataka, India
+EMPLOYMENT TYPE: Full-time
+EXPERIENCE REQUIRED: 0–2 Years
+WORK MODE: Hybrid
+DEPARTMENT: AI Engineering
+
+ABOUT THE COMPANY
+
+XYZ Innovations is a technology company developing intelligent software products for enterprise customers.
+
+Our engineering team builds AI-powered applications, intelligent automation systems, and scalable backend infrastructure.
+
+We are looking for a Junior AI/ML Backend Engineer who is interested in building practical machine learning applications and integrating Large Language Models into production software systems.
+
+ROLE OVERVIEW
+
+The selected candidate will work with the AI engineering and backend development teams to design, implement, and maintain AI-powered backend services.
+
+The role involves developing REST APIs, integrating machine learning models, building LLM-powered applications, and working with relational databases.
+
+Candidates should have a strong foundation in Python programming, backend development, machine learning concepts, and database management.
+
+KEY RESPONSIBILITIES
+
+1. Backend Development
+
+- Design, develop, and maintain RESTful APIs using Python and FastAPI.
+- Build modular and maintainable backend services.
+- Implement authentication, request validation, and error handling.
+- Write unit tests and maintain API documentation.
+- Collaborate with frontend engineers to integrate backend services.
+
+2. AI and Machine Learning
+
+- Develop and integrate machine learning models into backend applications.
+- Work with supervised learning algorithms and model evaluation techniques.
+- Perform data preprocessing, feature engineering, and model validation.
+- Integrate Large Language Models into existing applications.
+- Develop LLM-powered workflows involving prompt engineering and structured outputs.
+
+3. Retrieval-Augmented Generation
+
+- Assist in building Retrieval-Augmented Generation pipelines.
+- Work with text embeddings and vector databases.
+- Implement document ingestion, chunking, retrieval, and contextual generation.
+- Improve retrieval quality and evaluate generated responses.
+- Understand common challenges such as hallucinations and context limitations.
+
+4. Database Management
+
+- Design relational database schemas using PostgreSQL.
+- Write optimized SQL queries.
+- Understand database indexing, transactions, and data integrity.
+- Work with SQLAlchemy or similar ORM frameworks.
+
+5. Engineering and Deployment
+
+- Use Git for version control and collaborative development.
+- Work with Docker for application containerization.
+- Participate in code reviews and technical discussions.
+- Assist with application deployment and monitoring.
+- Debug application performance and reliability issues.
+
+REQUIRED TECHNICAL SKILLS
+
+Mandatory:
+
+- Strong Python programming fundamentals.
+- Familiarity with FastAPI or Flask.
+- Understanding of REST API development.
+- Good understanding of SQL and relational databases.
+- Familiarity with PostgreSQL.
+- Fundamentals of machine learning and model evaluation.
+- Understanding of LLMs and prompt engineering.
+- Familiarity with Git and GitHub.
+- Understanding of object-oriented programming and data structures.
+
+Preferred:
+
+- Experience building Retrieval-Augmented Generation applications.
+- Familiarity with LangChain or LlamaIndex.
+- Experience working with embedding models.
+- Knowledge of vector databases such as FAISS, ChromaDB, or Pinecone.
+- Familiarity with PyTorch or TensorFlow.
+- Experience with Docker and CI/CD pipelines.
+- Familiarity with cloud platforms such as AWS, Azure, or Google Cloud.
+- Knowledge of asynchronous programming in Python.
+- Understanding of application logging and monitoring.
+
+EDUCATIONAL QUALIFICATIONS
+
+- Bachelor's degree in Computer Science, Information Technology, Artificial Intelligence, Machine Learning, or a related engineering discipline.
+- Final-year students graduating in 2026 are eligible.
+- Relevant academic projects and internship experience will be considered.
+
+EXPERIENCE
+
+- 0–2 years of relevant experience.
+- Fresh graduates with demonstrable projects are encouraged to apply.
+- Prior internship experience in backend development, AI, or machine learning is an advantage.
+
+EXPECTED COMPETENCIES
+
+Technical Competencies:
+
+- Ability to write clean, modular, and maintainable Python code.
+- Ability to understand and implement backend system architecture.
+- Understanding of machine learning workflows.
+- Ability to integrate third-party APIs and AI services.
+- Familiarity with debugging and software testing.
+
+Professional Competencies:
+
+- Strong analytical and problem-solving abilities.
+- Effective written and verbal communication.
+- Ability to work collaboratively in a team.
+- Willingness to learn new technologies.
+- Ability to take ownership of assigned tasks.
+
+INTERVIEW PROCESS
+
+1. Resume Screening
+2. Technical Assessment – Python, SQL, Backend Development, and Machine Learning
+3. Technical Interview – LLMs, RAG, API Design, and Problem Solving
+4. Engineering Manager Round
+5. HR Discussion
+
+COMPENSATION
+
+Expected Salary: ₹5,00,000 – ₹8,00,000 per annum.
+
+FINAL NOTE
+
+We value practical engineering skills, curiosity, and the ability to build working software.
+
+Candidates are encouraged to provide links to GitHub repositories, academic projects, and technical demonstrations alongside their applications.

@@ -1,4 +1,3 @@
-from pathlib import Path
 import uuid
 from typing import Iterable
 
@@ -6,12 +5,17 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.models.interview_session import InterviewSession
+from app.services.document_parser_service import (
+    DocumentConversionUnavailableError,
+    SUPPORTED_DOCUMENT_EXTENSIONS,
+    validate_document_extension,
+)
 from app.models.job_description import JobDescription
 from app.repositories.job_description_repository import JobDescriptionRepository
 from app.schemas.job_description import JobDescriptionCreate
 from app.utils.file_storage import save_job_description_file
 
-VALID_JOB_DESCRIPTION_EXTENSIONS = {".pdf", ".docx"}
+VALID_JOB_DESCRIPTION_EXTENSIONS = SUPPORTED_DOCUMENT_EXTENSIONS
 MAX_JOB_DESCRIPTION_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 DEFAULT_STORAGE_PROVIDER = "local"
 
@@ -19,9 +23,11 @@ repository = JobDescriptionRepository()
 
 
 def _validate_job_description_extension(filename: str, allowed_extensions: Iterable[str] = VALID_JOB_DESCRIPTION_EXTENSIONS) -> str:
-    extension = Path(filename).suffix.lower()
-    if not extension:
-        raise HTTPException(status_code=400, detail="Job description file must have a valid file extension.")
+    try:
+        extension = validate_document_extension(filename)
+    except ValueError as exc:
+        status_code = 503 if isinstance(exc, DocumentConversionUnavailableError) else 400
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     if extension not in allowed_extensions:
         raise HTTPException(
             status_code=400,
@@ -54,7 +60,7 @@ def create_job_description(
     file: UploadFile,
     owner_id: uuid.UUID,
 ) -> JobDescription:
-    
+
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename is missing.")
     _validate_job_description_extension(file.filename)

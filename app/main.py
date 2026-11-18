@@ -1,4 +1,11 @@
-from fastapi import FastAPI
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.ai.llm import close_provider, validate_provider_configuration
+from app.ai.providers.errors import LLMProviderError
+from app.core.config import settings
 
 from app.api.v1.interview_sessions import router as interview_router
 from app.api.v1.resumes import router as resume_router
@@ -7,11 +14,34 @@ from app.api.v1.auth import router as auth_router
 
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_provider_configuration()
+    try:
+        yield
+    finally:
+        close_provider()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(LLMProviderError)
+async def handle_llm_provider_error(
+    _request: Request,
+    exc: LLMProviderError,
+) -> JSONResponse:
+    # Provider exception strings are kept in server logs; only a safe message
+    # is returned to the client.
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={"detail": exc.public_message},
+    )
+
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.parsed_cors_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

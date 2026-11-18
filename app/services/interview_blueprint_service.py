@@ -36,6 +36,7 @@ def generate_interview_blueprint(
         user_prompt=user_prompt,
         response_schema=InterviewBlueprintSchema,
         temperature=0.1,
+        task="preparation",
     )
 
     if blueprint.duration_minutes != duration_minutes:
@@ -55,6 +56,6 @@ def save_interview_blueprint(
     blueprint_create = InterviewBlueprintCreate(
         interview_session_id=interview_session_id,
         blueprint_json=blueprint.model_dump(),
-        model_used=settings.gemini_model
+        model_used=settings.sarvam_preparation_model or settings.sarvam_model
     )
     return repository.create(db=db, blueprint=blueprint_create)

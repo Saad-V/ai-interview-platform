@@ -1,4 +1,6 @@
 import unittest
+
+import pytest
 import uuid
 from io import BytesIO
 from unittest.mock import MagicMock
@@ -52,5 +54,30 @@ class UploadServiceTests(unittest.TestCase):
         db.query.assert_called_once_with(InterviewSession)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+def test_resume_extension_accepts_utf8_text_format():
+    from app.services.resume_service import _validate_resume_extension
+
+    assert _validate_resume_extension("candidate.txt") == ".txt"
+
+
+def test_legacy_doc_upload_fails_early_without_libreoffice(monkeypatch):
+    from app.services import document_parser_service
+    from app.services.resume_service import _validate_resume_extension
+
+    monkeypatch.setattr(
+        document_parser_service,
+        "get_libreoffice_executable",
+        lambda: None,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        _validate_resume_extension("candidate.doc")
+
+    assert exc_info.value.status_code == 503
+    assert "LibreOffice" in exc_info.value.detail
+
+
+def test_job_description_extension_accepts_utf8_text_format():
+    from app.services.job_description_service import _validate_job_description_extension
+
+    assert _validate_job_description_extension("role-description.txt") == ".txt"

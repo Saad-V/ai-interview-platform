@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import create_mock_engine
 from sqlalchemy.orm import Query, Session
@@ -63,3 +65,39 @@ def test_history_query_scopes_owner_and_uses_stable_cursor(monkeypatch):
     assert "conversation_turns.interview_session_id" in captured["sql"]
     assert "interview_sessions.created_at" in captured["sql"]
     assert "interview_sessions.id" in captured["sql"]
+
+
+
+def test_claim_for_preparation_commits_only_when_row_is_claimed():
+    db = MagicMock()
+    db.query.return_value.filter.return_value.update.return_value = 1
+
+    claimed = InterviewRepository().claim_for_preparation(db, uuid.uuid4())
+
+    assert claimed is True
+    db.commit.assert_called_once()
+    db.rollback.assert_not_called()
+
+
+def test_claim_for_preparation_rolls_back_when_another_request_won():
+    db = MagicMock()
+    db.query.return_value.filter.return_value.update.return_value = 0
+
+    claimed = InterviewRepository().claim_for_preparation(db, uuid.uuid4())
+
+    assert claimed is False
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
+
+
+def test_claim_for_preparation_rolls_back_and_reraises_database_errors():
+    db = MagicMock()
+    db.query.return_value.filter.return_value.update.side_effect = RuntimeError(
+        "database unavailable"
+    )
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        InterviewRepository().claim_for_preparation(db, uuid.uuid4())
+
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()

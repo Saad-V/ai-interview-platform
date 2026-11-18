@@ -1,4 +1,3 @@
-from pathlib import Path
 import uuid
 from typing import Iterable
 
@@ -6,12 +5,17 @@ from fastapi import HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.models.interview_session import InterviewSession
+from app.services.document_parser_service import (
+    DocumentConversionUnavailableError,
+    SUPPORTED_DOCUMENT_EXTENSIONS,
+    validate_document_extension,
+)
 from app.models.resume import Resume
 from app.repositories.resume_repository import ResumeRepository
 from app.schemas.resume import ResumeCreate
 from app.utils.file_storage import save_resume_file
 
-VALID_RESUME_EXTENSIONS = {".pdf", ".docx"}
+VALID_RESUME_EXTENSIONS = SUPPORTED_DOCUMENT_EXTENSIONS
 MAX_RESUME_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 DEFAULT_STORAGE_PROVIDER = "local"
 
@@ -19,9 +23,11 @@ repository = ResumeRepository()
 
 
 def _validate_resume_extension(filename: str, allowed_extensions: Iterable[str] = VALID_RESUME_EXTENSIONS) -> str:
-    extension = Path(filename).suffix.lower()
-    if not extension:
-        raise HTTPException(status_code=400, detail="Resume file must have a valid file extension.")
+    try:
+        extension = validate_document_extension(filename)
+    except ValueError as exc:
+        status_code = 503 if isinstance(exc, DocumentConversionUnavailableError) else 400
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     if extension not in allowed_extensions:
         raise HTTPException(
             status_code=400,

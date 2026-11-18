@@ -1,134 +1,132 @@
-from typing import Type, TypeVar
-import json
-from google import genai
-from google.genai import errors, types
+"""Application-facing LLM gateway.
+
+Services depend on this stable function rather than a vendor SDK. The concrete
+provider can be replaced through configuration without changing business code.
+"""
+
+from threading import Lock
+from typing import Literal, TypeVar
+
 from pydantic import BaseModel
-import time
+
+from app.ai.providers import SarvamProvider
+from app.ai.providers.errors import LLMConfigurationError
+from app.ai.providers.base import StructuredOutputProvider
 from app.core.config import settings
 
-MAX_RETRIES = 3
-INITIAL_DELAY = 5
-
 T = TypeVar("T", bound=BaseModel)
-
-primary_client = genai.Client(api_key=settings.gemini_api_key)
-secondary_client = genai.Client(api_key=settings.gemini_api_key_2) if settings.gemini_api_key_2 else primary_client
+ModelTask = Literal["default", "preparation", "live", "evaluation", "report"]
 
 
-def _build_model_sequence() -> list[str]:
-    models = [settings.gemini_model]
-    for fallback in settings.gemini_fallback_models:
-        if fallback and fallback not in models:
-            models.append(fallback)
-    return models
+class _ProviderRegistry:
+    """Small composition root for the active LLM provider."""
+
+    def __init__(self) -> None:
+        self._provider: StructuredOutputProvider | None = None
+        self._lock = Lock()
+
+    def get(self) -> StructuredOutputProvider:
+        # Preparation now makes two concurrent model calls. Protect lazy
+        # initialization so those calls cannot create duplicate HTTP clients.
+        with self._lock:
+            if self._provider is None:
+                if settings.llm_provider != "sarvam":
+                    raise LLMConfigurationError(
+                        f"Unsupported LLM_PROVIDER: {settings.llm_provider!r}."
+                    )
+                self._provider = SarvamProvider(
+                    api_key=settings.sarvam_api_key,
+                    base_url=settings.sarvam_base_url,
+                    timeout_seconds=settings.sarvam_timeout_seconds,
+                    max_output_tokens=settings.sarvam_max_output_tokens,
+                )
+            return self._provider
+
+    def close(self) -> None:
+        with self._lock:
+            provider = self._provider
+            self._provider = None
+        if provider is not None and hasattr(provider, "close"):
+            provider.close()  # type: ignore[attr-defined]
 
 
-def _client_for_attempt(attempt: int) -> genai.Client:
-    if attempt == 0 or not settings.gemini_api_key_2:
-        return primary_client
-    return secondary_client
+_registry = _ProviderRegistry()
 
 
-def _is_retryable_503(exc: Exception) -> bool:
-    status_value = getattr(exc, "status", None)
-    if isinstance(status_value, int):
-        return status_value == 503
-    if isinstance(status_value, str):
-        normalized = status_value.strip().upper()
-        if normalized in {"503", "UNAVAILABLE"}:
-            return True
-    error_text = str(exc).upper()
-    return "503" in error_text and "UNAVAILABLE" in error_text
-
-
-def _try_generate(
-    *,
-    client: genai.Client,
-    model: str,
-    system_prompt: str,
-    user_prompt: str,
-    response_schema: Type[T],
-    temperature: float,
-) -> T:
-    response = client.models.generate_content(
-        model=model,
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            response_mime_type="application/json",
-            response_schema=response_schema,
-            temperature=temperature,
-        ),
-    )
-
-    if response.parsed is not None:
-        return response.parsed
-
-    raw_text = getattr(response, "text", None)
-    if raw_text:
-        try:
-            return response_schema.model_validate_json(raw_text)
-        except Exception:
-            try:
-                return response_schema.model_validate(json.loads(raw_text))
-            except Exception:
-                pass
-
-    raise ValueError("Gemini response did not contain a valid parsed model or JSON payload.")
+def _model_for_task(task: ModelTask) -> str:
+    if task == "default":
+        return settings.sarvam_model
+    override = getattr(settings, f"sarvam_{task}_model", None)
+    return override or settings.sarvam_model
 
 
 def generate_structured_output(
     *,
     system_prompt: str,
     user_prompt: str,
-    response_schema: Type[T],
+    response_schema: type[T],
     temperature: float = 0.2,
+    task: ModelTask = "default",
 ) -> T:
-    model_sequence = _build_model_sequence()
-    last_exception: Exception | None = None
+    """Generate and validate a Pydantic response through the configured provider."""
+    provider = _registry.get()
+    model = _model_for_task(task)
+    return provider.generate_structured_output(
+        model=model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        response_schema=response_schema,
+        temperature=temperature,
+    )
 
-    for fallback_model in model_sequence:
-        for attempt in range(MAX_RETRIES):
-            client = _client_for_attempt(attempt)
-            try:
-                return _try_generate(
-                    client=client,
-                    model=fallback_model,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    response_schema=response_schema,
-                    temperature=temperature,
-                )
-            except errors.ServerError as e:
-                last_exception = e
-                if _is_retryable_503(e):
-                    if attempt < MAX_RETRIES - 1:
-                        delay = INITIAL_DELAY * (2 ** attempt)
-                        print(
-                            f"Gemini model {fallback_model} unavailable (503) on attempt {attempt + 1}. Retrying same model in {delay}s..."
-                        )
-                        time.sleep(delay)
-                        continue
-                    print(
-                        f"Gemini model {fallback_model} unavailable after {MAX_RETRIES} retries. Trying fallback model."
-                    )
-                    break
-                raise
-            except Exception as e:
-                last_exception = e
-                if attempt < MAX_RETRIES - 1:
-                    delay = INITIAL_DELAY * (2 ** attempt)
-                    print(
-                        f"Gemini request failed for model {fallback_model} on attempt {attempt + 1}. Retrying in {delay}s..."
-                    )
-                    time.sleep(delay)
-                    continue
-                print(
-                    f"Gemini request failed for model {fallback_model} after {MAX_RETRIES} retries."
-                )
-                break
 
-    if last_exception is not None:
-        raise last_exception
 
-    raise RuntimeError("Gemini request failed for all configured models.")
+def validate_provider_configuration() -> None:
+    """Fail during application startup when the configured provider is unusable."""
+    if settings.llm_provider != "sarvam":
+        raise LLMConfigurationError(
+            f"Unsupported LLM_PROVIDER: {settings.llm_provider!r}."
+        )
+    if not settings.sarvam_api_key or not settings.sarvam_api_key.strip():
+        raise LLMConfigurationError(
+            "SARVAM_API_KEY is required. Add it to the backend .env file."
+        )
+    if not settings.sarvam_base_url.startswith("https://"):
+        raise LLMConfigurationError(
+            "SARVAM_BASE_URL must use HTTPS outside local tests."
+        )
+    if not settings.sarvam_base_url.rstrip("/").endswith(("/v1", "/v2")):
+        raise LLMConfigurationError(
+            "SARVAM_BASE_URL must end in the supported API version (/v1 or /v2)."
+        )
+
+    configured_models = [
+        settings.sarvam_model,
+        settings.sarvam_preparation_model,
+        settings.sarvam_live_model,
+        settings.sarvam_evaluation_model,
+        settings.sarvam_report_model,
+    ]
+    if any(model and not model.strip() for model in configured_models):
+        raise LLMConfigurationError("Configured Sarvam model IDs must not be blank.")
+
+    base_version = settings.sarvam_base_url.rstrip("/").rsplit("/", 1)[-1]
+    all_models = {model for model in configured_models if model}
+    v1_only_models = {"sarvam-105b-conversations"}
+    v2_only_models = {
+        "glm5.3", "glm5.3-flash", "gemma4",
+        "deepseekv4.1-flash-1017", "deepseekv4-pro", "kimi-k3.1-pro",
+    }
+    if base_version == "v2" and all_models & v1_only_models:
+        raise LLMConfigurationError(
+            "sarvam-105b-conversations requires SARVAM_BASE_URL=https://api.sarvam.ai/v1."
+        )
+    if base_version == "v1" and all_models & v2_only_models:
+        raise LLMConfigurationError(
+            "The configured Token Factory model requires SARVAM_BASE_URL=https://api.sarvam.ai/v2."
+        )
+
+
+def close_provider() -> None:
+    """Close provider resources during application shutdown."""
+    _registry.close()

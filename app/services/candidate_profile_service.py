@@ -13,5 +13,6 @@ def generate_candidate_profile(
         system_prompt=CANDIDATE_PROFILE_SYSTEM_PROMPT,
         user_prompt=user_prompt,
         response_schema=CandidateProfileSchema,
+        task="preparation",
     )
     return candidate_profile

@@ -1,9 +1,15 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from google.genai import errors
+from app.ai.providers.errors import (
+    LLMConnectionError,
+    LLMRateLimitError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+)
 from app.models.interview_session import InterviewSession
 from app.repositories.candidate_profile_repository import CandidateProfileRepository
 from app.repositories.interview_blueprint_repository import InterviewBlueprintRepository
@@ -32,7 +38,10 @@ from app.schemas.job_profile import JobProfileCreate
 from app.services.candidate_profile_service import generate_candidate_profile
 from app.services.interview_blueprint_service import generate_interview_blueprint
 from app.services.job_profile_service import generate_job_profile
-from app.services.document_parser_service import extract_text
+from app.services.document_parser_service import (
+    DocumentParserError,
+    extract_text,
+)
 from app.core.enums import InterviewStatus
 from app.repositories.conversation_turn import ConversationTurnRepository
 from app.schemas.interview_runtime_schema import QuestionResponse
@@ -183,57 +192,73 @@ def start_interview(
     db: Session,
     interview_session_id: uuid.UUID,
 ):
+    """Prepare an interview, parallelizing the independent profile calls.
+
+    Document lookup and parsing happen before any model call. Candidate and job
+    profiles are independent computations, so they run concurrently; blueprint
+    generation remains sequential because it consumes both profiles.
+    """
     interview = interview_repository.get_by_id(
         db=db,
         interview_session_id=interview_session_id,
     )
-
     if interview is None:
         raise HTTPException(
             status_code=404,
             detail="Interview session not found.",
         )
-
     if interview.status != InterviewStatus.CREATED:
         raise HTTPException(
             status_code=400,
             detail="Interview preparation already started.",
         )
 
-    # Immediately lock the interview by updating status
-    interview_repository.update_status(
-        db=db,
-        interview_session_id=interview_session_id,
-        new_status=InterviewStatus.PARSING,
+    # Fail early before changing session state or spending model tokens.
+    resume = resume_repository.get_by_session_id(db, interview_session_id)
+    if resume is None:
+        raise HTTPException(status_code=404, detail="Resume not found.")
+
+    job_description = job_description_repository.get_by_session_id(
+        db, interview_session_id
     )
+    if job_description is None:
+        raise HTTPException(status_code=404, detail="Job description not found.")
+
+    # Compare-and-set prevents two concurrent /start requests from both
+    # spending tokens to prepare the same interview.
+    if not interview_repository.claim_for_preparation(db, interview_session_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Interview preparation has already started.",
+        )
 
     try:
-
-        resume = resume_repository.get_by_session_id(
-            db, interview_session_id
-        )
-
-        if resume is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Resume not found.",
-            )
-
-        job_description = job_description_repository.get_by_session_id(
-            db, interview_session_id
-        )
-
-        if job_description is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Job description not found.",
-            )
-
-        # ---------------- Resume ----------------
-
+        # Parsing and validation must complete before we invoke the LLM.
         resume_text = extract_text(Path(resume.storage_path))
+        job_description_text = extract_text(Path(job_description.storage_path))
 
-        candidate_profile = generate_candidate_profile(resume_text)
+        if not resume_text.strip():
+            raise DocumentParserError("The resume contains no readable text.")
+        if not job_description_text.strip():
+            raise DocumentParserError("The job description contains no readable text.")
+
+        # These calls share no mutable state. Only the main thread touches the
+        # SQLAlchemy Session; worker threads perform network/model operations.
+        with ThreadPoolExecutor(
+            max_workers=2,
+            thread_name_prefix="interview-preparation",
+        ) as executor:
+            candidate_profile_future = executor.submit(
+                generate_candidate_profile,
+                resume_text,
+            )
+            job_profile_future = executor.submit(
+                generate_job_profile,
+                job_description_text,
+            )
+
+            candidate_profile = candidate_profile_future.result()
+            job_profile = job_profile_future.result()
 
         candidate_profile_repository.create_or_update(
             db=db,
@@ -242,15 +267,6 @@ def start_interview(
                 profile_json=candidate_profile.model_dump(),
             ),
         )
-
-        # ---------------- Job Description ----------------
-
-        job_description_text = extract_text(
-            Path(job_description.storage_path)
-        )
-
-        job_profile = generate_job_profile(job_description_text)
-
         job_profile_repository.create_or_update(
             db=db,
             job_profile=JobProfileCreate(
@@ -258,8 +274,6 @@ def start_interview(
                 profile_json=job_profile.model_dump(),
             ),
         )
-
-        # ---------------- Blueprint ----------------
 
         blueprint = generate_interview_blueprint(
             candidate_profile=candidate_profile,
@@ -273,7 +287,7 @@ def start_interview(
             blueprint=InterviewBlueprintCreate(
                 interview_session_id=interview_session_id,
                 blueprint_json=blueprint.model_dump(),
-                model_used=settings.gemini_model,
+                model_used=settings.sarvam_preparation_model or settings.sarvam_model,
             ),
         )
 
@@ -282,26 +296,32 @@ def start_interview(
             interview_session_id=interview_session_id,
             new_status=InterviewStatus.READY,
         )
+        return {"Message": "Interview Session Started Successfully"}
 
-        return {
-            "Message": "Interview Session Started Successfully"
-        }
-    except Exception as e:
-        # If any unexpected exception occurs during preparation,
-        # set status back to CREATED and raise.
+    except DocumentParserError as exc:
         interview_repository.update_status(
             db=db,
             interview_session_id=interview_session_id,
             new_status=InterviewStatus.CREATED,
         )
-
-        error_text = str(e).upper()
-        if isinstance(e, errors.ServerError) or "503" in error_text or "UNAVAILABLE" in error_text:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        # Preparation is retryable: reset status so the user can correct the
+        # input/provider issue and retry. Repository upserts make partial saved
+        # profiles safe to replace on a subsequent attempt.
+        interview_repository.update_status(
+            db=db,
+            interview_session_id=interview_session_id,
+            new_status=InterviewStatus.CREATED,
+        )
+        if isinstance(
+            exc,
+            (LLMUnavailableError, LLMTimeoutError, LLMConnectionError, LLMRateLimitError),
+        ):
             raise HTTPException(
                 status_code=503,
                 detail="AI model is temporarily unavailable. Please try again later.",
-            ) from e
-
+            ) from exc
         raise
 
 def begin_interview(

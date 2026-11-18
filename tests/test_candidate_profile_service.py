@@ -1,12 +1,28 @@
-from pathlib import Path
+from app.ai.schemas import CandidateProfileSchema
+from app.services import candidate_profile_service
 
-from app.services.document_parser_service import extract_text
-from app.services.job_profile_service import generate_job_profile
 
-jd_text = extract_text(
-    Path("storage/job_descriptions/eaf014bf-a691-4412-9da2-21844730eae9/job_description.pdf")
-)
+def test_generate_candidate_profile_uses_structured_provider(monkeypatch):
+    captured = {}
 
-profile = generate_job_profile(jd_text)
+    def fake_generate(**kwargs):
+        captured.update(kwargs)
+        return CandidateProfileSchema(
+            summary="Final-year engineering student.",
+            skills=["C", "Embedded C"],
+        )
 
-print(profile.model_dump_json(indent=2))
+    monkeypatch.setattr(
+        candidate_profile_service,
+        "generate_structured_output",
+        fake_generate,
+    )
+
+    result = candidate_profile_service.generate_candidate_profile(
+        "Skills: C, Embedded C"
+    )
+
+    assert result.skills == ["C", "Embedded C"]
+    assert captured["response_schema"] is CandidateProfileSchema
+    assert captured["task"] == "preparation"
+    assert "Skills: C, Embedded C" in captured["user_prompt"]

@@ -1,3 +1,5 @@
+import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -36,16 +38,29 @@ def create_access_token(subject: str) -> str:
         minutes=settings.access_token_expire_minutes
     )
     return jwt.encode(
-        {"sub": subject, "exp": expires_at},
+        {"sub": subject, "type": "access", "exp": expires_at},
         _get_jwt_secret(),
         algorithm=JWT_ALGORITHM,
     )
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
-    return jwt.decode(
+    payload = jwt.decode(
         token,
         _get_jwt_secret(),
         algorithms=[JWT_ALGORITHM],
-        options={"require": ["exp", "sub"]},
+        options={"require": ["exp", "sub", "type"]},
     )
+    if payload.get("type") != "access":
+        raise jwt.InvalidTokenError("Token is not an access token.")
+    return payload
+
+
+def create_refresh_token() -> str:
+    """Create a cryptographically random opaque refresh token."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(token: str) -> str:
+    """Persist only a SHA-256 digest; never store the bearer secret itself."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()

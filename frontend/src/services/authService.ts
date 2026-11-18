@@ -12,6 +12,15 @@ export const authService = {
     return response.data;
   },
 
+  refresh: async (): Promise<AuthResponse> => {
+    const response = await api.post<AuthResponse>('/auth/refresh');
+    return response.data;
+  },
+
+  logout: async (): Promise<void> => {
+    await api.post('/auth/logout');
+  },
+
   getCurrentUser: async (): Promise<AuthUser> => {
     const response = await api.get<AuthUser>('/auth/me');
     return response.data;

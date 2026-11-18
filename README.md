@@ -14,7 +14,7 @@ Most "AI interview" tools ask generic questions. AiiN builds the interview *from
 
 ## How It Works
 
-1. **Upload** — candidate submits a resume (PDF/DOCX) and a job description
+1. **Upload** — candidate submits a resume (PDF/DOCX/TXT/DOC*) and a job description
 2. **Parse** — text is extracted and sent to Gemini to build structured `CandidateProfile` and `JobProfile` objects
 3. **Blueprint** — Gemini generates tailored questions and question-specific evidence checks; the backend enforces the fixed question count, section mix, difficulty, and scoring rubric
 4. **Interview loop** — a single endpoint (`POST /{id}/answer`) drives the whole interview:
@@ -186,18 +186,30 @@ they are not retroactively presented as current-rubric scores.
 
 Authentication endpoints are under `/api/v1/auth`. Interview operations require
 an `Authorization: Bearer <access_token>` header. Create an account or log in to
-receive a short-lived access token; each interview session and its uploaded
+receive a short-lived access token and an HttpOnly refresh-token cookie; access tokens are renewed automatically. Each interview session and its uploaded
 documents are then restricted to that account.
 
 Set `JWT_SECRET_KEY` to a cryptographically random secret of at least 32
-characters before starting the API. Apply the database migration with
-`alembic upgrade head`. Existing interview sessions without an owner remain
-inaccessible through the authenticated API.
+characters before starting the API. Refresh tokens are stored as hashes in the
+database, rotated on use, and delivered only through an HttpOnly cookie. Set
+`REFRESH_COOKIE_SECURE=true` in production. If the frontend and API are on
+different sites, use HTTPS, `REFRESH_COOKIE_SAMESITE=none`, and set
+`CORS_ALLOWED_ORIGINS` to the exact frontend origin(s). Apply the database
+migration with `alembic upgrade head`. Existing sessions without an owner remain
+inaccessible through the authenticated API; existing users must sign in once
+after refresh-token support is deployed.
+
+Supported uploaded document formats are PDF, DOCX, UTF-8 TXT, and legacy DOC.
+Legacy `.doc` files require LibreOffice on the backend host; configure
+`LIBREOFFICE_PATH` when `soffice` is not on PATH. DOC conversion has a bounded
+timeout.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `POST` | `/api/v1/auth/register` | Create an account and receive an access token |
-| `POST` | `/api/v1/auth/login` | Log in and receive an access token |
+| `POST` | `/api/v1/auth/login` | Log in and receive an access token plus refresh cookie |
+| `POST` | `/api/v1/auth/refresh` | Rotate refresh cookie and issue a new access token |
+| `POST` | `/api/v1/auth/logout` | Revoke the refresh-token family and clear the cookie |
 | `GET` | `/api/v1/auth/me` | Return the current account |
 
 Interview endpoints are under `/api/v1/interview-sessions`.
@@ -210,7 +222,7 @@ Interview endpoints are under `/api/v1/interview-sessions`.
 | `GET` | `/{id}/turns` | Return ordered questions, answers, and per-answer evaluations |
 | `POST` | `/{id}/resume` | Upload resume |
 | `POST` | `/{id}/job-description` | Upload job description |
-| `POST` | `/{id}/start` | Parse documents, generate profiles + blueprint |
+| `POST` | `/{id}/start` | Parse documents, generate candidate/JD profiles concurrently, then generate the blueprint |
 | `POST` | `/{id}/begin` | Begin the interview loop, get first question |
 | `POST` | `/{id}/answer` | Submit an answer, get evaluation + next question (or final report) |
 

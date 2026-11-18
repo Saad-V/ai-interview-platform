@@ -22,4 +22,5 @@ def generate_interview_report(
         user_prompt=prompt,
         response_schema=InterviewReportNarrativeSchema,
         temperature=0.0,
+        task="report",
     )

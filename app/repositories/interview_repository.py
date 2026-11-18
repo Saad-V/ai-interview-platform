@@ -31,7 +31,34 @@ class InterviewRepository:
             db.rollback()
             raise e
         return interview_session
-    
+
+    def claim_for_preparation(
+        self,
+        db: Session,
+        interview_session_id: uuid.UUID,
+    ) -> bool:
+        """Atomically claim a CREATED interview for one preparation request."""
+        try:
+            updated_rows = (
+                db.query(InterviewSession)
+                .filter(
+                    InterviewSession.id == interview_session_id,
+                    InterviewSession.status == InterviewStatus.CREATED,
+                )
+                .update(
+                    {InterviewSession.status: InterviewStatus.PARSING},
+                    synchronize_session=False,
+                )
+            )
+            if updated_rows != 1:
+                db.rollback()
+                return False
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+
     def update_status(
         self,
         db: Session,
@@ -54,7 +81,7 @@ class InterviewRepository:
                 db.rollback()
                 raise e
         return interview_session
-    
+
     def get_by_id(
         self,
         db: Session,

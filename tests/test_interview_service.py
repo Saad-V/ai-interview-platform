@@ -1,10 +1,9 @@
-import time
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from google.genai import errors
+from app.ai.providers.errors import LLMUnavailableError
 import pytest
 
 from app.api.v1 import interview_sessions
@@ -145,7 +144,12 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
         "get_by_session_id",
         lambda db, interview_session_id: SimpleNamespace(storage_path="job_description.pdf"),
     )
-    monkeypatch.setattr(interview_service, "extract_text", lambda path: "sample text")
+    monkeypatch.setattr(interview_service, "extract_text", lambda _path: "sample text")
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "claim_for_preparation",
+        lambda *_args: True,
+    )
     monkeypatch.setattr(
         interview_service,
         "generate_candidate_profile",
@@ -161,18 +165,17 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
         "generate_interview_blueprint",
         lambda **kwargs: SimpleNamespace(model_dump=lambda: {"sections": []}),
     )
-    monkeypatch.setattr(time, "sleep", lambda _: None)
 
     captured = {}
 
     monkeypatch.setattr(
         interview_service.candidate_profile_repository,
-        "create",
+        "create_or_update",
         lambda db, candidate_profile: object(),
     )
     monkeypatch.setattr(
         interview_service.job_profile_repository,
-        "create",
+        "create_or_update",
         lambda db, job_profile: object(),
     )
 
@@ -182,7 +185,7 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
 
     monkeypatch.setattr(
         interview_service.interview_blueprint_repository,
-        "create",
+        "create_or_update",
         fake_blueprint_create,
     )
     monkeypatch.setattr(
@@ -195,8 +198,147 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
 
     assert result == {"Message": "Interview Session Started Successfully"}
     assert isinstance(captured["blueprint"], InterviewBlueprintCreate)
-    assert captured["blueprint"].model_used == interview_service.settings.gemini_model
+    assert captured["blueprint"].model_used == (interview_service.settings.sarvam_preparation_model or interview_service.settings.sarvam_model)
 
+
+def test_start_interview_generates_candidate_and_job_profiles_concurrently(monkeypatch):
+    import threading
+
+    session_id = uuid.uuid4()
+    barrier = threading.Barrier(2, timeout=2)
+    calls = []
+
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "get_by_id",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            planned_duration_minutes=30,
+            difficulty=InterviewDifficulty.MEDIUM,
+            status=InterviewStatus.CREATED,
+        ),
+    )
+    monkeypatch.setattr(
+        interview_service.resume_repository,
+        "get_by_session_id",
+        lambda *_args: SimpleNamespace(storage_path="resume.pdf"),
+    )
+    monkeypatch.setattr(
+        interview_service.job_description_repository,
+        "get_by_session_id",
+        lambda *_args: SimpleNamespace(storage_path="job.pdf"),
+    )
+    monkeypatch.setattr(interview_service, "extract_text", lambda _path: "non-empty text")
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "claim_for_preparation",
+        lambda *_args: True,
+    )
+
+    def candidate_profile(_text):
+        calls.append("candidate")
+        barrier.wait()
+        return SimpleNamespace(model_dump=lambda: {"candidate": True})
+
+    def job_profile(_text):
+        calls.append("job")
+        barrier.wait()
+        return SimpleNamespace(model_dump=lambda: {"job": True})
+
+    monkeypatch.setattr(interview_service, "generate_candidate_profile", candidate_profile)
+    monkeypatch.setattr(interview_service, "generate_job_profile", job_profile)
+    monkeypatch.setattr(
+        interview_service,
+        "generate_interview_blueprint",
+        lambda **_kwargs: SimpleNamespace(model_dump=lambda: {"sections": []}),
+    )
+    monkeypatch.setattr(
+        interview_service.candidate_profile_repository,
+        "create_or_update",
+        lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        interview_service.job_profile_repository,
+        "create_or_update",
+        lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        interview_service.interview_blueprint_repository,
+        "create_or_update",
+        lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "update_status",
+        lambda **_kwargs: None,
+    )
+
+    result = interview_service.start_interview(object(), session_id)
+
+    assert result["Message"] == "Interview Session Started Successfully"
+    assert sorted(calls) == ["candidate", "job"]
+
+
+def test_start_interview_fails_before_marking_parsing_when_resume_missing(monkeypatch):
+    session_id = uuid.uuid4()
+    status_updates = []
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "get_by_id",
+        lambda *_args, **_kwargs: SimpleNamespace(status=InterviewStatus.CREATED),
+    )
+    monkeypatch.setattr(
+        interview_service.resume_repository,
+        "get_by_session_id",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "update_status",
+        lambda **kwargs: status_updates.append(kwargs),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        interview_service.start_interview(object(), session_id)
+
+    assert exc_info.value.status_code == 404
+    assert status_updates == []
+
+
+def test_start_interview_rejects_a_duplicate_preparation_claim(monkeypatch):
+    session_id = uuid.uuid4()
+    generated = []
+
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "get_by_id",
+        lambda *_args, **_kwargs: SimpleNamespace(status=InterviewStatus.CREATED),
+    )
+    monkeypatch.setattr(
+        interview_service.resume_repository,
+        "get_by_session_id",
+        lambda *_args: SimpleNamespace(storage_path="resume.pdf"),
+    )
+    monkeypatch.setattr(
+        interview_service.job_description_repository,
+        "get_by_session_id",
+        lambda *_args: SimpleNamespace(storage_path="job.pdf"),
+    )
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "claim_for_preparation",
+        lambda *_args: False,
+    )
+    monkeypatch.setattr(
+        interview_service,
+        "generate_candidate_profile",
+        lambda *_args: generated.append("candidate"),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        interview_service.start_interview(object(), session_id)
+
+    assert exc_info.value.status_code == 409
+    assert generated == []
 
 def test_start_interview_returns_503_when_ai_service_is_unavailable(monkeypatch):
     session_id = uuid.uuid4()
@@ -220,13 +362,23 @@ def test_start_interview_returns_503_when_ai_service_is_unavailable(monkeypatch)
         "get_by_session_id",
         lambda db, interview_session_id: SimpleNamespace(storage_path="job_description.pdf"),
     )
-    monkeypatch.setattr(interview_service, "extract_text", lambda path: "sample text")
+    monkeypatch.setattr(interview_service, "extract_text", lambda _path: "sample text")
+    monkeypatch.setattr(
+        interview_service.interview_repository,
+        "claim_for_preparation",
+        lambda *_args: True,
+    )
     monkeypatch.setattr(
         interview_service,
         "generate_candidate_profile",
         lambda text: (_ for _ in ()).throw(
-            errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}}, None)
+            LLMUnavailableError("provider unavailable")
         ),
+    )
+    monkeypatch.setattr(
+        interview_service,
+        "generate_job_profile",
+        lambda text: SimpleNamespace(model_dump=lambda: {"job": "profile"}),
     )
     monkeypatch.setattr(interview_service.interview_repository, "update_status", lambda **kwargs: None)
 
