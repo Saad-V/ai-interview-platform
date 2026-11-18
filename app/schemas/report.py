@@ -5,7 +5,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 class ReportCreate(BaseModel):
     interview_session_id: uuid.UUID
-    overall_score: float
+    overall_score: float | None = None
     report_json: dict
     pdf_storage_path: str | None = None
 

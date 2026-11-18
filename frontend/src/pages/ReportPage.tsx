@@ -25,6 +25,7 @@ export default function ReportPage() {
     );
   }
 
+  const hasScores = report.overall_score !== null && report.overall_score !== undefined;
   const scores = [
     ['Technical', report.technical_score],
     ['Communication', report.communication_score],
@@ -40,36 +41,45 @@ export default function ReportPage() {
         </p>
       </header>
 
-      <section className="grid gap-8 border-b border-border py-9 sm:grid-cols-[1fr_1.2fr] sm:items-center">
-        <div>
-          <p className="eyebrow text-text-muted">Overall score</p>
-          <p className="editorial mt-2 text-8xl leading-none">
-            {Math.round(report.overall_score)}
-            <span className="ml-2 text-3xl text-text-muted">/100</span>
-          </p>
-          <p className="mt-3 text-xs text-text-muted">
-            {report.rubric_version && report.total_awarded_score !== null
-              && report.total_awarded_score !== undefined
-              && report.total_maximum_score !== null
-              && report.total_maximum_score !== undefined
-              ? `Calculated from ${report.total_awarded_score} / ${report.total_maximum_score} rubric points across ${report.question_count} answers.`
-              : 'Legacy AI-generated score; not calculated from the current rubric.'}
-          </p>
-        </div>
-        <div className="space-y-6">
-          {scores.map(([label, score]) => (
-            <div key={label}>
-              <div className="mb-2 flex items-center justify-between gap-4 text-sm">
-                <span>{label}</span>
-                <span className="mono text-text-secondary">{Math.round(score)} / 100</span>
+      {hasScores ? (
+        <section className="grid gap-8 border-b border-border py-9 sm:grid-cols-[1fr_1.2fr] sm:items-center">
+          <div>
+            <p className="eyebrow text-text-muted">Overall score</p>
+            <p className="editorial mt-2 text-8xl leading-none">
+              {Math.round(report.overall_score as number)}
+              <span className="ml-2 text-3xl text-text-muted">/100</span>
+            </p>
+            <p className="mt-3 text-xs text-text-muted">
+              {report.rubric_version && report.total_awarded_score !== null
+                && report.total_awarded_score !== undefined
+                && report.total_maximum_score !== null
+                && report.total_maximum_score !== undefined
+                ? `Calculated from ${report.total_awarded_score} / ${report.total_maximum_score} rubric points across ${report.question_count} answers.`
+                : 'Legacy AI-generated score; not calculated from the current rubric.'}
+            </p>
+          </div>
+          <div className="space-y-6">
+            {scores.map(([label, score]) => score !== null && score !== undefined && (
+              <div key={label}>
+                <div className="mb-2 flex items-center justify-between gap-4 text-sm">
+                  <span>{label}</span>
+                  <span className="mono text-text-secondary">{Math.round(score)} / 100</span>
+                </div>
+                <div className="score-bar" aria-label={`${label} score ${score} out of 100`}>
+                  <span style={{ width: `${Math.min(100, Math.max(0, score))}%` }} />
+                </div>
               </div>
-              <div className="score-bar" aria-label={`${label} score ${score} out of 100`}>
-                <span style={{ width: `${Math.min(100, Math.max(0, score))}%` }} />
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        </section>
+      ) : (
+        <section className="border-b border-border py-9">
+          <p className="eyebrow text-text-muted">Qualitative assessment</p>
+          <p className="mt-3 max-w-2xl text-sm leading-7 text-text-secondary">
+            This report summarizes the interview conversation. Numeric scoring and a hiring recommendation are not part of this report.
+          </p>
+        </section>
+      )}
 
       <section className="grid gap-10 border-b border-border py-9 sm:grid-cols-2">
         <div>
@@ -94,15 +104,9 @@ export default function ReportPage() {
         </div>
       </section>
 
-      <section className="grid gap-8 py-9 sm:grid-cols-2">
-        <div>
-          <p className="eyebrow text-text-muted">Hiring recommendation</p>
-          <h2 className="editorial mt-3 text-3xl">{report.recommendation}</h2>
-        </div>
-        <div>
-          <p className="eyebrow text-text-muted">Summary</p>
-          <p className="mt-3 text-sm leading-7 text-text-secondary">{report.summary}</p>
-        </div>
+      <section className="py-9">
+        <p className="eyebrow text-text-muted">Summary</p>
+        <p className="mt-3 max-w-3xl text-sm leading-7 text-text-secondary">{report.summary}</p>
       </section>
 
       <div className="border-t border-border pt-7">

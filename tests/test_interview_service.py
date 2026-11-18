@@ -48,63 +48,80 @@ def test_submit_answer_endpoint_uses_service_handler(monkeypatch):
     assert captured["db"] is object_instance
 
 
-def test_submit_answer_returns_next_question_when_interview_is_not_complete(monkeypatch):
-    session_id = uuid.uuid4()
+def test_submit_answer_returns_contextual_follow_up_without_scoring(monkeypatch):
+    from app.ai.schemas import LiveInterviewDecisionSchema
+    from app.services.interview_runtime.question_selector import flatten_question_bank
+    from app.services.interview_runtime.state import create_initial_runtime_state
 
-    monkeypatch.setattr(
-        interview_service.interview_repository,
-        "get_by_id",
-        lambda db, interview_session_id: SimpleNamespace(status=InterviewStatus.IN_PROGRESS),
+    session_id = uuid.uuid4()
+    blueprint_json = {
+        "sections": [
+            {
+                "category": "INTRODUCTION",
+                "title": "Introduction",
+                "questions": [
+                    {
+                        "question": "Explain a technical project you have built.",
+                        "expected_topics": ["project architecture"],
+                        "difficulty": "MEDIUM",
+                    },
+                    {
+                        "question": "How did you test the reliability of that project?",
+                        "expected_topics": ["testing", "reliability"],
+                        "difficulty": "MEDIUM",
+                    },
+                ],
+            }
+        ]
+    }
+    question_bank = flatten_question_bank(blueprint_json)
+    state = create_initial_runtime_state(question_bank)
+    interview = SimpleNamespace(
+        status=InterviewStatus.IN_PROGRESS,
+        runtime_state_json=state,
+        runtime_version=0,
+        planned_duration_minutes=30,
+        difficulty=InterviewDifficulty.MEDIUM,
     )
+    saved = {}
+
+    monkeypatch.setattr(interview_service.interview_repository, "get_by_id", lambda **_kwargs: interview)
     monkeypatch.setattr(
         interview_service.interview_blueprint_repository,
         "get_by_session_id",
-        lambda db, interview_session_id: SimpleNamespace(
-            blueprint_json={
-                "sections": [
-                    {
-                        "title": "Section 1",
-                        "questions": [
-                            {"question": "Question 1"},
-                            {"question": "Question 2"},
-                        ],
-                    }
-                ],
-                "rubric_version": RUBRIC_VERSION,
-            }
+        lambda **_kwargs: SimpleNamespace(blueprint_json=blueprint_json),
+    )
+    monkeypatch.setattr(interview_service.conversation_turn_repository, "get_by_session_id", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        interview_service,
+        "decide_next_action",
+        lambda _context: LiveInterviewDecisionSchema(
+            action="PROBE",
+            reason="The candidate named a project but did not explain the design trade-off.",
+            follow_up_question="What trade-off influenced your choice of architecture?",
+            interviewer_message="Let's explore one design decision from that project.",
+            missing_topics=["architecture trade-offs"],
         ),
     )
     monkeypatch.setattr(
-        interview_service.conversation_turn_repository,
-        "get_last_turn",
-        lambda db, interview_session_id: None,
-    )
-    monkeypatch.setattr(
-        interview_service,
-        "evaluate_answer",
-        lambda **kwargs: SimpleNamespace(model_dump=lambda **_dump_kwargs: {"score": 1}),
-    )
-    monkeypatch.setattr(
-        interview_service.conversation_turn_repository,
-        "create",
-        lambda **kwargs: None,
-    )
-    monkeypatch.setattr(
-        interview_service.interview_repository,
-        "update_status",
-        lambda **kwargs: None,
+        interview_service.runtime_repository,
+        "persist_answer_transition",
+        lambda **kwargs: saved.update(kwargs) or True,
     )
 
     result = interview_service.submit_answer(
         db=object(),
         interview_session_id=session_id,
-        answer="sample answer",
+        answer="I built a project using FastAPI and PostgreSQL.",
     )
 
     assert result["interview_completed"] is False
-    assert result["current_question"].turn_number == 2
-    assert result["current_question"].section_title == "Section 1"
-    assert result["current_question"].question == "Question 2"
+    assert result["action"] == "PROBE"
+    assert result["current_question"].question_type == "FOLLOW_UP"
+    assert result["current_question"].question == "What trade-off influenced your choice of architecture?"
+    assert saved["exchange_json"]["candidate_answer"].startswith("I built a project")
+    assert "evaluation_json" not in saved
+    assert saved["next_state"]["probe_count"] == 1
 
 
 def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
@@ -614,112 +631,81 @@ def test_turn_history_accepts_legacy_answer_and_evaluation_fields(monkeypatch):
     assert result[0].evaluation.awarded_score is None
 
 
-def test_final_report_uses_code_calculated_scores_not_narrative_model(monkeypatch):
+def test_final_report_is_qualitative_and_does_not_score_each_answer(monkeypatch):
+    from app.ai.schemas import LiveInterviewDecisionSchema, InterviewReportNarrativeSchema
+    from app.services.interview_runtime.question_selector import flatten_question_bank
+    from app.services.interview_runtime.state import create_initial_runtime_state
+
     session_id = uuid.uuid4()
-    evaluation_json = {
-        "rubric_version": RUBRIC_VERSION,
-        "awarded_score": 7,
-        "maximum_score": 10,
-        "score_percentage": 70.0,
-        "technical_score": 6,
-        "communication_score": 1,
-        "technical_percentage": 75.0,
-        "communication_percentage": 50.0,
-        "criteria": [
-            {"criterion_id": "ACCURACY", "maximum_score": 4, "awarded_score": 3},
-            {"criterion_id": "COVERAGE", "maximum_score": 2, "awarded_score": 2},
-            {"criterion_id": "REASONING", "maximum_score": 2, "awarded_score": 1},
-            {"criterion_id": "COMMUNICATION", "maximum_score": 2, "awarded_score": 1},
-        ],
-        "feedback": "A relevant example.",
-    }
-    created_reports = []
-    saved_turns = []
-    monkeypatch.setattr(
-        interview_service.interview_repository,
-        "get_by_id",
-        lambda **_kwargs: SimpleNamespace(status=InterviewStatus.IN_PROGRESS),
-    )
-    monkeypatch.setattr(
-        interview_service.interview_blueprint_repository,
-        "get_by_session_id",
-        lambda **_kwargs: SimpleNamespace(
-            blueprint_json={
-                "rubric_version": RUBRIC_VERSION,
-                "sections": [
+    blueprint_json = {
+        "sections": [
+            {
+                "category": "TECHNICAL",
+                "title": "Technical",
+                "questions": [
                     {
-                        "title": "Technical",
-                        "questions": [{"question": "Explain database integrity."}],
+                        "question": "Explain database integrity constraints.",
+                        "expected_topics": ["foreign keys", "constraints"],
+                        "difficulty": "MEDIUM",
                     }
                 ],
             }
+        ]
+    }
+    state = create_initial_runtime_state(flatten_question_bank(blueprint_json))
+    interview = SimpleNamespace(
+        status=InterviewStatus.IN_PROGRESS,
+        runtime_state_json=state,
+        runtime_version=0,
+        planned_duration_minutes=30,
+        difficulty=InterviewDifficulty.MEDIUM,
+    )
+    captured = {}
+    monkeypatch.setattr(interview_service.interview_repository, "get_by_id", lambda **_kwargs: interview)
+    monkeypatch.setattr(
+        interview_service.interview_blueprint_repository,
+        "get_by_session_id",
+        lambda **_kwargs: SimpleNamespace(blueprint_json=blueprint_json),
+    )
+    monkeypatch.setattr(interview_service.conversation_turn_repository, "get_by_session_id", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        interview_service,
+        "decide_next_action",
+        lambda _context: LiveInterviewDecisionSchema(
+            action="ADVANCE",
+            reason="The planned question has been answered.",
+            covered_topics=["foreign keys", "constraints"],
+            interviewer_message="Thanks. That completes the planned questions.",
         ),
     )
     monkeypatch.setattr(
-        interview_service.conversation_turn_repository,
-        "get_last_turn",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
         interview_service,
-        "evaluate_answer",
-        lambda **_kwargs: SimpleNamespace(model_dump=lambda **_dump_kwargs: evaluation_json),
-    )
-    monkeypatch.setattr(
-        interview_service.conversation_turn_repository,
-        "create",
-        lambda **kwargs: saved_turns.append(kwargs["conversation_turn"]),
-    )
-
-    monkeypatch.setattr(
-        interview_service.conversation_turn_repository,
-        "get_by_session_id",
-        lambda **_kwargs: [],
-    )
-    monkeypatch.setattr(
-        interview_service.candidate_profile_repository,
-        "get_by_session_id",
-        lambda **_kwargs: object(),
-    )
-    monkeypatch.setattr(
-        interview_service.job_profile_repository,
-        "get_by_session_id",
-        lambda **_kwargs: object(),
-    )
-    monkeypatch.setattr(
-        interview_service,
-        "generate_interview_report",
-        lambda **_kwargs: SimpleNamespace(
-            strengths=["Clear explanation"],
-            areas_for_improvement=["Add detail"],
-            summary="A capable answer.",
+        "_generate_qualitative_report",
+        lambda **_kwargs: InterviewReportNarrativeSchema(
+            strengths=["Explained referential integrity."],
+            areas_for_improvement=["Could discuss cascading updates."],
+            summary="The candidate explained foreign keys and referential integrity.",
         ),
     )
     monkeypatch.setattr(
-        interview_service.report_repository,
-        "create",
-        lambda **kwargs: created_reports.append(kwargs["report"]),
-    )
-    monkeypatch.setattr(
-        interview_service.interview_repository,
-        "update_status",
-        lambda **_kwargs: None,
+        interview_service.runtime_repository,
+        "persist_answer_transition",
+        lambda **kwargs: captured.update(kwargs) or True,
     )
 
     result = interview_service.submit_answer(
         db=object(),
         interview_session_id=session_id,
-        answer="I used foreign keys.",
+        answer="Foreign keys enforce referential integrity between related tables.",
     )
 
     assert result["interview_completed"] is True
-    assert result["report"]["overall_score"] == 70
-    assert result["report"]["technical_score"] == 75
-    assert result["report"]["communication_score"] == 50
-    assert result["report"]["recommendation"] == "Hire"
-    assert created_reports[0].overall_score == 70
-    assert created_reports[0].report_json["total_awarded_score"] == 7
-    assert created_reports[0].report_json["total_maximum_score"] == 10
+    assert result["report"]["overall_score"] is None
+    assert result["report"]["recommendation"] == ""
+    assert result["report"]["summary"].startswith("The candidate explained")
+    assert captured["completed"] is True
+    assert captured["report"].overall_score is None
+    assert captured["exchange_json"]["candidate_answer"].startswith("Foreign keys")
 
 
 def test_submit_answer_response_normalizes_final_report_scores():

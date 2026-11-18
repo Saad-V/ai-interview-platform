@@ -100,10 +100,14 @@ export default function SessionHistoryPage() {
                     {session.report_preview && (
                       <span className="text-right">
                         <span className="mono block text-sm">
-                          {Math.round(session.report_preview.overall_score)} / 100
+                          {session.report_preview.overall_score === null
+                            ? 'Summary'
+                            : `${Math.round(session.report_preview.overall_score)} / 100`}
                         </span>
                         <span className="mt-1 block text-xs text-text-muted">
-                          {session.report_preview.rubric_version ? 'Rubric score' : 'Legacy AI estimate'}
+                          {session.report_preview.overall_score === null
+                            ? 'Qualitative report'
+                            : session.report_preview.rubric_version ? 'Rubric score' : 'Legacy AI estimate'}
                         </span>
                       </span>
                     )}

@@ -23,7 +23,6 @@ export default function InterviewPage() {
   const [answer, setAnswer] = useState('');
   const [isLoadingQuestion, setIsLoadingQuestion] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [turnCount, setTurnCount] = useState(0);
 
   // ── Phase state machine ──
   const [phase, setPhase] = useState<InterviewPhase>('idle');
@@ -75,7 +74,6 @@ export default function InterviewPage() {
         const firstQuestion = await interviewService.beginInterview(sessionId);
         if (!cancelled) {
           setQuestion(firstQuestion);
-          setTurnCount(firstQuestion.turn_number);
           setIsLoadingQuestion(false);
         }
       } catch (err) {
@@ -100,7 +98,7 @@ export default function InterviewPage() {
   // ── When question is set, speak it ──
   useEffect(() => {
     if (question && !isLoadingQuestion) {
-      speakQuestion(question.question);
+      speakQuestion([question.interviewer_message, question.question].filter(Boolean).join(" "));
     }
   }, [question, isLoadingQuestion, speakQuestion]);
 
@@ -118,7 +116,10 @@ export default function InterviewPage() {
         answer.trim()
       );
 
-      if (response.interview_completed && response.report) {
+      if (response.interview_completed) {
+        if (!response.report) {
+          throw new Error('The interview finished, but its qualitative summary was not returned. Open interview history to review the transcript.');
+        }
         dispatch({
           type: 'SET_REPORT',
           payload: response.report as InterviewReport,
@@ -129,7 +130,6 @@ export default function InterviewPage() {
         setAnswer('');
         resetTranscript();
         setQuestion(response.current_question);
-        setTurnCount(response.current_question.turn_number);
       }
     } catch (err) {
       const message =
@@ -144,7 +144,7 @@ export default function InterviewPage() {
     if (!question) return;
     stop();
     stopListening();
-    speakQuestion(question.question);
+    speakQuestion([question.interviewer_message, question.question].filter(Boolean).join(" "));
   };
 
 
@@ -199,17 +199,33 @@ export default function InterviewPage() {
 
   return (
     <main className="mx-auto min-h-screen max-w-3xl px-5 pb-16 pt-28 sm:px-8">
-      <InterviewProgress turnCount={turnCount} />
+      <InterviewProgress
+        mainQuestionsCompleted={question?.main_questions_completed ?? 0}
+        totalMainQuestions={question?.total_main_questions ?? 1}
+      />
       <section className="mt-12">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
-          <p className="eyebrow text-text-muted">{question?.section_title || 'Interview'}</p>
+          <p className="eyebrow text-text-muted">
+            {question?.question_type === 'FOLLOW_UP'
+              ? `FOLLOW-UP · ${question.section_title}`
+              : question?.section_title || 'Interview'}
+          </p>
           <div className="flex items-center gap-4">
-            <p className="mono text-text-muted">QUESTION {String(turnCount).padStart(2, '0')} / 10</p>
+            <p className="mono text-text-muted">
+              {question?.question_type === 'FOLLOW_UP'
+                ? `TURN ${String(question.turn_number).padStart(2, '0')}`
+                : `QUESTION ${question?.main_question_number ?? 1} / ${question?.total_main_questions ?? 1}`}
+            </p>
             <StatusIndicator phase={phase} />
           </div>
         </div>
 
-        <h1 className="editorial mt-10 text-4xl leading-tight sm:text-5xl">
+        {question?.interviewer_message && (
+          <p className="mt-8 text-sm leading-6 text-text-secondary" aria-live="polite">
+            {question.interviewer_message}
+          </p>
+        )}
+        <h1 className="editorial mt-5 text-4xl leading-tight sm:text-5xl">
           {question?.question}
         </h1>
         <label className="form-label mt-10" htmlFor="candidate-answer">Your answer</label>

@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import AliasChoices, BaseModel, Field
 
@@ -9,7 +10,7 @@ from app.schemas.report import InterviewReportResponse
 
 
 class InterviewReportPreview(BaseModel):
-    overall_score: float
+    overall_score: float | None = None
     summary: str
     recommendation: str
     rubric_version: str | None = None
@@ -94,6 +95,7 @@ class ConversationTurnHistoryResponse(BaseModel):
     completed_at: datetime | None
     section_title: str = "Interview"
     question: str = ""
+    question_type: Literal["MAIN", "FOLLOW_UP"] = "MAIN"
     candidate_answer: str = Field(
         default="",
         validation_alias=AliasChoices("candidate_answer", "answer", "response"),

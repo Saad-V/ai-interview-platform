@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 class Report(BaseModel):
     __tablename__ = "reports"
     interview_session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('interview_sessions.id', ondelete="CASCADE"), unique=True, nullable=False)
-    overall_score: Mapped[float] = mapped_column(nullable=False)
+    overall_score: Mapped[float | None] = mapped_column(nullable=True)
     report_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
     pdf_storage_path: Mapped[str] = mapped_column(nullable=True)
     interview_session: Mapped["InterviewSession"] = relationship(back_populates="report")

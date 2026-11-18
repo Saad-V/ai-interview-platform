@@ -64,12 +64,18 @@ export interface QuestionResponse {
   turn_number: number;
   section_title: string;
   question: string;
+  question_type: 'MAIN' | 'FOLLOW_UP';
+  main_question_number: number;
+  main_questions_completed: number;
+  total_main_questions: number;
+  action: 'START' | 'PROBE' | 'CLARIFY' | 'ADVANCE';
+  interviewer_message: string;
 }
 
 export interface InterviewReport {
-  overall_score: number;
-  technical_score: number;
-  communication_score: number;
+  overall_score: number | null;
+  technical_score: number | null;
+  communication_score: number | null;
   strengths: string[];
   areas_for_improvement: string[];
   summary: string;
@@ -92,7 +98,7 @@ export interface InterviewSessionHistoryItem {
 }
 
 export interface InterviewReportPreview {
-  overall_score: number;
+  overall_score: number | null;
   summary: string;
   recommendation: string;
   rubric_version: string | null;
@@ -146,6 +152,7 @@ export interface ConversationTurnHistory {
   completed_at: string | null;
   section_title: string;
   question: string;
+  question_type: 'MAIN' | 'FOLLOW_UP';
   candidate_answer: string;
   evaluation: AnswerEvaluation | null;
 }
@@ -154,6 +161,7 @@ export interface SubmitAnswerResponse {
   interview_completed: boolean;
   current_question: QuestionResponse | null;
   report: InterviewReport | null;
+  action: 'PROBE' | 'CLARIFY' | 'ADVANCE' | 'END' | null;
 }
 
 export interface StartPreparationResponse {

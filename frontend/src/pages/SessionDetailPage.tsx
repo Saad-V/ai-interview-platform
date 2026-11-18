@@ -95,25 +95,33 @@ export default function SessionDetailPage() {
         <>
           <section className="grid gap-8 border-b border-border py-8 sm:grid-cols-[0.7fr_1.3fr] sm:items-center">
             <div>
-              <p className="eyebrow text-text-muted">Overall score</p>
+              <p className="eyebrow text-text-muted">
+                {session.report.overall_score === null ? 'Qualitative assessment' : 'Overall score'}
+              </p>
               <p className="editorial mt-2 text-7xl">
                 {session.report.overall_score === null ? '—' : Math.round(session.report.overall_score)}
-                <span className="ml-2 text-2xl text-text-muted">/100</span>
+                {session.report.overall_score !== null && (
+                  <span className="ml-2 text-2xl text-text-muted">/100</span>
+                )}
               </p>
               <p className="mt-2 text-xs text-text-muted">
-                {session.report.rubric_version && session.report.total_awarded_score !== null
-                  && session.report.total_maximum_score !== null
-                  ? `Calculated: ${session.report.total_awarded_score} / ${session.report.total_maximum_score} rubric points`
-                  : 'Legacy AI-generated score; not calculated from the current rubric.'}
+                {session.report.overall_score === null
+                  ? 'Qualitative summary; numeric scoring was not performed.'
+                  : session.report.rubric_version && session.report.total_awarded_score !== null
+                    && session.report.total_maximum_score !== null
+                    ? `Calculated: ${session.report.total_awarded_score} / ${session.report.total_maximum_score} rubric points`
+                    : 'Legacy AI-generated score; not calculated from the current rubric.'}
               </p>
             </div>
             <div>
               <p className="eyebrow text-text-muted">Summary</p>
               <p className="mt-3 text-sm leading-7 text-text-secondary">{session.report.summary}</p>
-              <p className="mt-4 text-sm">
-                <span className="text-text-muted">Recommendation: </span>
-                {session.report.recommendation}
-              </p>
+              {session.report.recommendation && (
+                <p className="mt-4 text-sm">
+                  <span className="text-text-muted">Recommendation: </span>
+                  {session.report.recommendation}
+                </p>
+              )}
             </div>
           </section>
 
@@ -166,7 +174,7 @@ export default function SessionDetailPage() {
             {turns.map((turn) => (
               <li className="py-6" key={turn.id}>
                 <p className="mono text-text-muted">
-                  QUESTION {String(turn.turn_number).padStart(2, '0')} · {turn.section_title}
+                  {turn.question_type === 'FOLLOW_UP' ? 'FOLLOW-UP' : `QUESTION ${String(turn.turn_number).padStart(2, '0')}`} · {turn.section_title}
                 </p>
                 <h2 className="editorial mt-3 text-3xl">{turn.question}</h2>
                 <div className="mt-5">

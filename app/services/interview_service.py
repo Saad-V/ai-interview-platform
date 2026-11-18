@@ -1,10 +1,13 @@
 import uuid
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.ai.providers.errors import (
+    LLMConfigurationError,
+    LLMProviderError,
     LLMConnectionError,
     LLMRateLimitError,
     LLMTimeoutError,
@@ -28,11 +31,6 @@ from app.repositories.interview_repository import InterviewRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.repositories.job_description_repository import JobDescriptionRepository
 from app.core.config import settings
-from app.core.interview_design import (
-    RUBRIC_VERSION,
-    calculate_report_scores,
-    recommendation_for_score,
-)
 from app.schemas.candidate_profile import CandidateProfileCreate
 from app.schemas.job_profile import JobProfileCreate
 from app.services.candidate_profile_service import generate_candidate_profile
@@ -45,8 +43,21 @@ from app.services.document_parser_service import (
 from app.core.enums import InterviewStatus
 from app.repositories.conversation_turn import ConversationTurnRepository
 from app.schemas.interview_runtime_schema import QuestionResponse
-from app.services.answer_evaluation_service import evaluate_answer
-from app.schemas.conversation_turn import ConversationTurnCreate
+from app.ai.schemas import InterviewReportNarrativeSchema, LiveInterviewDecisionSchema
+from app.repositories.interview_runtime_repository import InterviewRuntimeRepository
+from app.services.interview_runtime.controller import (
+    build_interview_controller_context,
+    decide_next_action,
+)
+from app.services.interview_runtime.question_selector import (
+    flatten_question_bank,
+    select_next_question,
+)
+from app.services.interview_runtime.state import (
+    create_initial_runtime_state,
+    elapsed_seconds,
+    question_response,
+)
 from app.repositories.report_repository import ReportRepository
 from app.services.interview_report_service import generate_interview_report
 from app.schemas.report import InterviewReportResponse, ReportCreate
@@ -60,6 +71,8 @@ job_profile_repository = JobProfileRepository()
 interview_blueprint_repository = InterviewBlueprintRepository()
 conversation_turn_repository = ConversationTurnRepository()
 report_repository = ReportRepository()
+runtime_repository = InterviewRuntimeRepository()
+logger = logging.getLogger(__name__)
 
 def create_interview(
         db: Session,
@@ -175,6 +188,7 @@ def get_interview_turn_history(
             completed_at=turn.completed_at,
             section_title=exchange.get("section_title", exchange.get("section", "Interview")),
             question=exchange.get("question", ""),
+            question_type=exchange.get("question_type", "MAIN"),
             candidate_answer=exchange.get(
                 "candidate_answer",
                 exchange.get("answer", exchange.get("response", "")),
@@ -332,66 +346,159 @@ def begin_interview(
         db=db,
         interview_session_id=interview_session_id,
     )
-
     if interview is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Interview session not found.",
-        )
+        raise HTTPException(status_code=404, detail="Interview session not found.")
 
-    if interview.status not in [InterviewStatus.READY, InterviewStatus.IN_PROGRESS]:
-        raise HTTPException(
-            status_code=400,
-            detail="Interview is not ready to begin.",
+    # Repeated begin calls are idempotent. Older sessions created before the
+    # adaptive runtime migration are upgraded from their persisted answer count.
+    if interview.status == InterviewStatus.IN_PROGRESS:
+        state = interview.runtime_state_json
+        if state and state.get("current_question"):
+            return question_response(state, action=state.get("last_action", "START"))
+
+        blueprint = interview_blueprint_repository.get_by_session_id(
+            db=db,
+            interview_session_id=interview_session_id,
         )
+        if blueprint is None:
+            raise HTTPException(status_code=404, detail="Interview blueprint not found.")
+
+        try:
+            question_bank = flatten_question_bank(blueprint.blueprint_json)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="The legacy interview blueprint is invalid. Start a new interview.",
+            ) from exc
+
+        previous_turns = conversation_turn_repository.get_by_session_id(
+            db=db,
+            interview_session_id=interview_session_id,
+        )
+        answered_count = len(previous_turns)
+        if answered_count >= len(question_bank):
+            raise HTTPException(
+                status_code=409,
+                detail="This legacy interview has no unanswered planned questions. Review its history.",
+            )
+
+        recovered_state = create_initial_runtime_state(question_bank)
+        completed_ids = [item["question_id"] for item in question_bank[:answered_count]]
+        current_question = question_bank[answered_count]
+        recovered_state.update(
+            {
+                "turn_number": answered_count + 1,
+                "completed_main_question_ids": completed_ids,
+                "asked_question_ids": [
+                    item["question_id"] for item in question_bank[: answered_count + 1]
+                ],
+                "current_question": {
+                    **current_question,
+                    "question_type": "MAIN",
+                    "main_question_number": answered_count + 1,
+                    "parent_question_id": None,
+                },
+            }
+        )
+        if not runtime_repository.initialize_legacy_runtime(
+            db=db,
+            interview_session_id=interview_session_id,
+            runtime_state=recovered_state,
+        ):
+            db.expire_all()
+            latest = interview_repository.get_by_id(db, interview_session_id)
+            latest_state = latest.runtime_state_json if latest else None
+            if latest_state and latest_state.get("current_question"):
+                return question_response(
+                    latest_state,
+                    action=latest_state.get("last_action", "START"),
+                )
+            raise HTTPException(status_code=409, detail="Interview runtime could not be initialized.")
+
+        return question_response(recovered_state, action="START")
+
+    if interview.status != InterviewStatus.READY:
+        raise HTTPException(status_code=400, detail="Interview is not ready to begin.")
 
     blueprint = interview_blueprint_repository.get_by_session_id(
         db=db,
         interview_session_id=interview_session_id,
     )
-
     if blueprint is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Interview blueprint not found.",
-        )
-    if blueprint.blueprint_json.get("rubric_version") != RUBRIC_VERSION:
+        raise HTTPException(status_code=404, detail="Interview blueprint not found.")
+
+    try:
+        question_bank = flatten_question_bank(blueprint.blueprint_json)
+        initial_state = create_initial_runtime_state(question_bank)
+    except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=409,
-            detail=(
-                "This interview uses an older scoring rubric and cannot be "
-                "scored consistently. Please start a new interview."
+            detail="The interview blueprint is invalid. Please prepare the interview again.",
+        ) from exc
+
+    if not runtime_repository.start_runtime(
+        db=db,
+        interview_session_id=interview_session_id,
+        runtime_state=initial_state,
+    ):
+        # Another begin request may have won the compare-and-set.
+        db.expire_all()
+        latest = interview_repository.get_by_id(db, interview_session_id)
+        if latest and latest.status == InterviewStatus.IN_PROGRESS and latest.runtime_state_json:
+            return question_response(
+                latest.runtime_state_json,
+                action=latest.runtime_state_json.get("last_action", "START"),
+            )
+        raise HTTPException(status_code=409, detail="Interview has already been started.")
+
+    return question_response(initial_state, action="START")
+
+
+def _fallback_live_decision() -> LiveInterviewDecisionSchema:
+    """Continue safely with the planned question if the live model is unavailable."""
+    return LiveInterviewDecisionSchema(
+        action="ADVANCE",
+        reason="Live controller unavailable; used deterministic question progression.",
+        interviewer_message="Thanks for explaining that. Let's explore another area.",
+    )
+
+
+def _generate_qualitative_report(
+    *,
+    blueprint: dict,
+    turns: list[dict],
+) -> InterviewReportNarrativeSchema:
+    try:
+        return generate_interview_report(
+            blueprint=blueprint,
+            conversation_turns=[{"exchange": turn} for turn in turns],
+        )
+    except LLMProviderError as exc:
+        if isinstance(exc, LLMConfigurationError):
+            raise
+        logger.warning(
+            "Qualitative report generation failed; using transcript-only fallback (%s).",
+            type(exc).__name__,
+        )
+        answered = len(turns)
+        return InterviewReportNarrativeSchema(
+            strengths=[],
+            areas_for_improvement=[],
+            summary=(
+                f"The interview was completed with {answered} answered turns. "
+                "A generated qualitative summary is temporarily unavailable; "
+                "review the transcript for the candidate's responses."
             ),
         )
 
-    last_turn = conversation_turn_repository.get_last_turn(
-        db=db,
-        interview_session_id=interview_session_id,
-    )
 
-    if last_turn is not None:
-        raise HTTPException(
-            status_code=400,
-            detail="Interview is already in progress.",
-        )
-
-    if interview.status == InterviewStatus.READY:
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.IN_PROGRESS,
-        )
-
-    sections = blueprint.blueprint_json["sections"]
-
-    first_section = sections[0]
-    first_question = first_section["questions"][0]
-
-    return QuestionResponse(
-    turn_number=1,
-    section_title=first_section["title"],
-    question=first_question["question"],
-)
+def _merge_topics(existing: list[str], incoming: list[str], *, limit: int = 20) -> list[str]:
+    values: dict[str, str] = {}
+    for item in [*existing, *incoming]:
+        clean = " ".join(str(item).split()).strip()
+        if clean:
+            values.setdefault(clean.casefold(), clean)
+    return list(values.values())[-limit:]
 
 
 def submit_answer(
@@ -399,184 +506,266 @@ def submit_answer(
     interview_session_id: uuid.UUID,
     answer: str,
 ):
-    interview = interview_repository.get_by_id(db = db, interview_session_id = interview_session_id)
-
-    if interview is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Interview session not found.",
-        )
-
-    if interview.status != InterviewStatus.IN_PROGRESS:
-        raise HTTPException(
-            status_code=400,
-            detail="Interview is not in progress.",
-        )
-    
-    blueprint = interview_blueprint_repository.get_by_session_id(
-        db = db,
-        interview_session_id = interview_session_id
+    interview = interview_repository.get_by_id(
+        db=db,
+        interview_session_id=interview_session_id,
     )
-    if blueprint is None:
-        raise HTTPException(
-            status_code = 404,
-            detail = 'Interview Blueprint details not found'
-        )
-    if blueprint.blueprint_json.get("rubric_version") != RUBRIC_VERSION:
+    if interview is None:
+        raise HTTPException(status_code=404, detail="Interview session not found.")
+    if interview.status != InterviewStatus.IN_PROGRESS:
+        raise HTTPException(status_code=400, detail="Interview is not in progress.")
+
+    answer = answer.strip()
+    if not answer:
+        raise HTTPException(status_code=422, detail="Answer must not be empty.")
+    if len(answer) > 8000:
+        raise HTTPException(status_code=422, detail="Answer exceeds the 8000-character limit.")
+
+    state = interview.runtime_state_json
+    required_state_keys = {
+        "schema_version", "version", "started_at", "turn_number",
+        "current_question", "asked_question_ids", "completed_main_question_ids",
+        "covered_topics", "missing_topics", "probe_count",
+        "clarification_count", "consecutive_followups", "total_main_questions",
+    }
+    if (
+        not isinstance(state, dict)
+        or not required_state_keys.issubset(state)
+        or not state.get("current_question")
+        or state.get("schema_version") != 1
+        or int(state.get("version", -1)) != int(interview.runtime_version or 0)
+    ):
         raise HTTPException(
             status_code=409,
-            detail=(
-                "This interview uses an older scoring rubric and cannot be "
-                "scored consistently. Please start a new interview."
-            ),
+            detail="Adaptive interview state is missing or inconsistent. Please start a new interview.",
         )
-    
-    sections = blueprint.blueprint_json["sections"]
 
-    questions = []
+    blueprint_record = interview_blueprint_repository.get_by_session_id(
+        db=db,
+        interview_session_id=interview_session_id,
+    )
+    if blueprint_record is None:
+        raise HTTPException(status_code=404, detail="Interview blueprint not found.")
 
-    for section in sections:
-        for question in section["questions"]:
-            questions.append(
-                {
-                    "section_title": section["title"],
-                    "question": question,
-                }
-            )
-    
-    last_turn = conversation_turn_repository.get_last_turn(db = db, interview_session_id = interview_session_id)
-    if last_turn is None:
-        question_index = 0
-        turn_number = 1
-    else:
-        question_index = last_turn.turn_number
-        turn_number = last_turn.turn_number + 1
-    
-    current = questions[question_index]
+    try:
+        question_bank = flatten_question_bank(blueprint_record.blueprint_json)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail="The interview question bank is invalid.") from exc
 
-    section_title = current["section_title"]
-    current_question = current["question"]
+    current = state["current_question"]
+    current_main_id = current.get("parent_question_id") or current.get("question_id")
+    asked_ids = list(state.get("asked_question_ids", []))
+    remaining_questions = [item for item in question_bank if item["question_id"] not in asked_ids]
+    elapsed = elapsed_seconds(state)
+    remaining_seconds = interview.planned_duration_minutes * 60 - elapsed
 
-    evaluation = evaluate_answer(
-        question=current_question,
+    previous_turns = conversation_turn_repository.get_by_session_id(
+        db=db,
+        interview_session_id=interview_session_id,
+    )
+    recent_turns = [turn.exchange_json or {} for turn in previous_turns[-4:]]
+    context = build_interview_controller_context(
+        current_question=current,
         candidate_answer=answer,
+        recent_turns=recent_turns,
+        remaining_questions=remaining_questions,
+        covered_topics=list(state.get("covered_topics", [])),
+        missing_topics=list(state.get("missing_topics", [])),
+        remaining_seconds=remaining_seconds,
+        probe_count=int(state.get("probe_count", 0)),
+        clarification_count=int(state.get("clarification_count", 0)),
+        consecutive_followups=int(state.get("consecutive_followups", 0)),
     )
 
-    next_question_index = question_index + 1
-    is_final_answer = next_question_index >= len(questions)
-    evaluation_json = evaluation.model_dump(mode="json")
-    answer_exchange = {
-        "section_title": section_title,
-        "question": current_question["question"],
+    try:
+        decision = decide_next_action(context)
+    except LLMProviderError as exc:
+        if isinstance(exc, LLMConfigurationError):
+            raise
+        logger.warning(
+            "Live interview controller failed; advancing deterministically (%s).",
+            type(exc).__name__,
+        )
+        decision = _fallback_live_decision()
+
+    action = decision.action
+    probe_count = int(state.get("probe_count", 0))
+    clarification_count = int(state.get("clarification_count", 0))
+    consecutive_followups = int(state.get("consecutive_followups", 0))
+
+    # Hard limits are enforced by the backend, not trusted to model compliance.
+    if action == "PROBE" and (probe_count >= 2 or consecutive_followups >= 2):
+        action = "ADVANCE"
+    elif action == "CLARIFY" and (clarification_count >= 1 or consecutive_followups >= 2):
+        action = "ADVANCE"
+
+    if remaining_seconds <= 0 or decision.candidate_requested_stop:
+        action = "END"
+    elif action == "END":
+        # Prevent an unsupported model decision from prematurely ending the session.
+        action = "ADVANCE"
+
+    covered_topics = _merge_topics(
+        list(state.get("covered_topics", [])), decision.covered_topics
+    )
+    missing_topics = _merge_topics(
+        list(state.get("missing_topics", [])), decision.missing_topics
+    )
+    covered_keys = {topic.casefold() for topic in covered_topics}
+    missing_topics = [
+        topic for topic in missing_topics if topic.casefold() not in covered_keys
+    ]
+
+    next_state = dict(state)
+    next_state["version"] = int(state.get("version", 0)) + 1
+    next_state["covered_topics"] = covered_topics
+    next_state["missing_topics"] = missing_topics
+    next_state["turn_number"] = int(state["turn_number"]) + 1
+    next_state["last_action"] = action
+    next_state["probe_count"] = probe_count
+    next_state["clarification_count"] = clarification_count
+    next_state["consecutive_followups"] = consecutive_followups
+
+    completed_main_ids = list(state.get("completed_main_question_ids", []))
+    completed = False
+    report_response = None
+    report_create = None
+    interviewer_message = decision.interviewer_message.strip()
+
+    if action in {"PROBE", "CLARIFY"}:
+        follow_up = (decision.follow_up_question or "").strip()
+        previously_asked = {
+            str(turn.get("question", "")).strip().casefold()
+            for turn in recent_turns
+        }
+        if (
+            not follow_up
+            or follow_up.casefold() == current["question"].casefold()
+            or follow_up.casefold() in previously_asked
+        ):
+            action = "ADVANCE"
+            next_state["last_action"] = action
+        else:
+            if action == "PROBE":
+                next_state["probe_count"] = probe_count + 1
+                interviewer_message = interviewer_message or "Let's explore that a little more."
+            else:
+                next_state["clarification_count"] = clarification_count + 1
+                interviewer_message = interviewer_message or "Could you clarify one part of that for me?"
+            next_state["consecutive_followups"] = consecutive_followups + 1
+            next_state["follow_up_count"] = int(state.get("follow_up_count", 0)) + 1
+            next_state["current_question"] = {
+                "question_id": f"{current_main_id}:followup:{state['turn_number']}",
+                "section_category": current.get("section_category", "FOLLOW_UP"),
+                "section_title": current["section_title"],
+                "question": follow_up,
+                "expected_topics": decision.missing_topics or current.get("expected_topics", []),
+                "difficulty": current.get("difficulty", interview.difficulty.value),
+                "question_type": "FOLLOW_UP",
+                "main_question_number": current["main_question_number"],
+                "parent_question_id": current_main_id,
+                "interviewer_message": interviewer_message,
+            }
+
+    if action in {"ADVANCE", "END"}:
+        if current_main_id and current_main_id not in completed_main_ids:
+            completed_main_ids.append(current_main_id)
+        next_state["completed_main_question_ids"] = completed_main_ids
+        next_state["probe_count"] = 0
+        next_state["clarification_count"] = 0
+        next_state["consecutive_followups"] = 0
+
+        next_main = None if action == "END" or remaining_seconds <= 0 else select_next_question(
+            question_bank,
+            asked_question_ids=asked_ids,
+            covered_topics=covered_topics,
+            missing_topics=missing_topics,
+        )
+        if next_main is None:
+            completed = True
+        else:
+            asked_ids.append(next_main["question_id"])
+            next_state["asked_question_ids"] = asked_ids
+            interviewer_message = interviewer_message or "Thanks. Let's move to another area."
+            next_state["current_question"] = {
+                **next_main,
+                "question_type": "MAIN",
+                "main_question_number": len(completed_main_ids) + 1,
+                "parent_question_id": None,
+                "interviewer_message": interviewer_message,
+            }
+
+    exchange = {
+        "question_id": current["question_id"],
+        "question_type": current["question_type"],
+        "parent_question_id": current.get("parent_question_id"),
+        "section_title": current["section_title"],
+        "question": current["question"],
         "candidate_answer": answer,
+        "controller_action": action,
+        "controller_reason": decision.reason,
     }
-    report_data = None
-    report = None
-    overall_score = None
+    transcript = [turn.exchange_json or {} for turn in previous_turns] + [exchange]
 
-    if is_final_answer:
-        previous_turns = conversation_turn_repository.get_by_session_id(
-            db=db,
-            interview_session_id=interview_session_id,
+    if completed:
+        next_state["current_question"] = None
+        next_state["last_action"] = "END"
+        next_state["completed_main_question_ids"] = completed_main_ids
+        narrative = _generate_qualitative_report(
+            blueprint=blueprint_record.blueprint_json,
+            turns=transcript,
         )
-        if len(previous_turns) + 1 != len(questions):
-            raise HTTPException(
-                status_code=500,
-                detail="Saved answers do not match the generated interview question count.",
-            )
-        candidate_profile_entry = candidate_profile_repository.get_by_session_id(
-            db=db,
-            interview_session_id=interview_session_id,
-        )
-
-        job_profile_entry = job_profile_repository.get_by_session_id(
-            db=db,
-            interview_session_id=interview_session_id,
-        )
-
-        if candidate_profile_entry is None or job_profile_entry is None:
-            raise HTTPException(
-                status_code=500,
-                detail="Interview preparation data is missing for report generation.",
-            )
-
-        try:
-            calculated_scores = calculate_report_scores(
-                [
-                    *(turn.evaluation_json or {} for turn in previous_turns),
-                    evaluation_json,
-                ]
-            )
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Could not calculate a valid interview score: {exc}",
-            ) from exc
-
-        narrative = generate_interview_report(
-            blueprint=blueprint.blueprint_json,
-            conversation_turns=[
-                {
-                    "exchange": turn.exchange_json,
-                    "evaluation": turn.evaluation_json,
-                }
-                for turn in previous_turns
-            ] + [{"exchange": answer_exchange, "evaluation": evaluation_json}],
-        )
-        overall_score = float(calculated_scores["overall_score"])
         report_data = {
-            "rubric_version": RUBRIC_VERSION,
-            **calculated_scores,
+            "rubric_version": None,
+            "overall_score": None,
+            "technical_score": None,
+            "communication_score": None,
+            "total_awarded_score": None,
+            "total_maximum_score": None,
+            "question_count": len(transcript),
             "strengths": narrative.strengths,
             "areas_for_improvement": narrative.areas_for_improvement,
             "summary": narrative.summary,
-            "recommendation": recommendation_for_score(overall_score),
+            "recommendation": "",
+            "evaluation_status": "NOT_SCORED",
         }
-        report = InterviewReportResponse.model_validate(report_data)
+        report_response = InterviewReportResponse.model_validate(report_data)
+        report_create = ReportCreate(
+            interview_session_id=interview_session_id,
+            overall_score=None,
+            report_json=report_data,
+            pdf_storage_path=None,
+        )
 
-    conversation_turn_repository.create(
+    if not runtime_repository.persist_answer_transition(
         db=db,
-        conversation_turn=ConversationTurnCreate(
-            interview_session_id=interview_session_id,
-            turn_number=turn_number,
-            exchange_json=answer_exchange,
-            evaluation_json=evaluation_json,
-        ),
-    )
-
-    if is_final_answer:
-        if report_data is None or report is None or overall_score is None:
-            raise RuntimeError("Final interview report was not prepared.")
-        report_repository.create(
-            db=db,
-            report=ReportCreate(
-                interview_session_id=interview_session_id,
-                overall_score=overall_score,
-                report_json=report_data,
-                pdf_storage_path=None,
-            ),
+        interview_session_id=interview_session_id,
+        expected_version=int(interview.runtime_version or 0),
+        next_state=next_state,
+        turn_number=int(state["turn_number"]),
+        exchange_json=exchange,
+        completed=completed,
+        report=report_create,
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Another answer was submitted for this interview. Refresh and continue from the latest question.",
         )
 
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.COMPLETED,
-        )
-
+    if completed:
         return {
             "interview_completed": True,
-            "report": report.model_dump(),
+            "current_question": None,
+            "report": report_response.model_dump() if report_response else None,
+            "action": "END",
         }
 
-    next_question = questions[next_question_index]
+    # The response payload mirrors the persisted state exactly.
+    response_state = dict(next_state)
+    response_state["turn_number"] = int(state["turn_number"]) + 1
     return {
         "interview_completed": False,
-        "current_question": QuestionResponse(
-            turn_number=turn_number + 1,
-            section_title=next_question["section_title"],
-            question=next_question["question"]["question"],
-        ),
+        "current_question": question_response(response_state, action=action),
+        "report": None,
+        "action": action,
     }
-
-
-    

@@ -1,6 +1,7 @@
 import uuid
 
 from pydantic import BaseModel, Field, model_validator
+from typing import Literal
 
 from app.core.enums import InterviewDifficulty
 from app.core.interview_design import (
@@ -228,6 +229,27 @@ class InterviewBlueprintSchema(BaseModel):
                 if normalized_question in seen_questions:
                     raise ValueError("Interview blueprint contains duplicate questions.")
                 seen_questions.add(normalized_question)
+        return self
+
+
+class LiveInterviewDecisionSchema(BaseModel):
+    """Bounded action returned by the live interviewer model."""
+
+    action: Literal["PROBE", "CLARIFY", "ADVANCE", "END"]
+    reason: str = Field(default="", max_length=300)
+    follow_up_question: str | None = Field(default=None, max_length=600)
+    interviewer_message: str = Field(default="", max_length=160)
+    covered_topics: list[str] = Field(default_factory=list, max_length=8)
+    missing_topics: list[str] = Field(default_factory=list, max_length=8)
+    candidate_requested_stop: bool = False
+
+    @model_validator(mode="after")
+    def validate_action_payload(self):
+        if self.action in {"PROBE", "CLARIFY"}:
+            if not self.follow_up_question or len(self.follow_up_question.strip()) < 10:
+                raise ValueError("PROBE and CLARIFY require one substantive follow-up question.")
+        elif self.follow_up_question is not None:
+            self.follow_up_question = None
         return self
 
 

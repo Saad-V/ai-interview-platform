@@ -4,7 +4,8 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Enum, ForeignKey
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.enums import InterviewDifficulty, InterviewStatus
@@ -32,6 +33,8 @@ class InterviewSession(BaseModel):
     planned_duration_minutes: Mapped[int] = mapped_column(nullable=False)
 
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    runtime_state_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    runtime_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=True,
