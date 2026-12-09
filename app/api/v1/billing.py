@@ -3,19 +3,25 @@ import io
 import json
 import uuid
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 
 import fitz
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 
 from app.api.v1.organizations import CurrentUser, Database, PlatformAdmin, commit, record_event, require_staff
 from app.core.config import settings
-from app.models.commerce import AttemptBilling, BillingOffer, BillingPolicy, Checkout, Invoice, PaymentEvent, ProviderRate, ProviderUsage
+from app.models.commerce import (
+    AttemptBilling, BillingOffer, BillingPolicy, Checkout, CreditLot, Invoice,
+    OrganizationPeriodCost, PaymentEvent, ProviderRate, ProviderUsage,
+)
+from app.models.interview_session import InterviewSession
 from app.models.organization import OrganizationRole
 from app.services.billing import (
-    build_invoice, credit_lots, current_period, now_utc, organization_lock, period_bounds, usage_for_period,
+    NANORUPEES_PER_PAISE, build_invoice, credit_lots, current_period, now_utc, organization_lock,
+    period_bounds, period_usage_filter, usage_for_period,
 )
 from app.services.payments import RazorpayGateway, apply_provider_payment, attach_provider_order, verify_webhook
 
@@ -58,6 +64,10 @@ class CheckoutData(BaseModel):
 
 class ReconcileUsage(BaseModel):
     cost_nanorupees: int = Field(ge=0, le=1_000_000_000_000_000)
+
+
+class OverheadData(BaseModel):
+    overhead_paise: int = Field(ge=0, le=100_000_000_000)
 
 
 def expose(row, keys):
@@ -138,20 +148,94 @@ def platform_billing_summary(
 ):
     period = period or current_period()
     start, end = period_bounds(period)
-    provider_cost = 0
-    unpriced = 0
-    for item in usage_for_period(db, organization_id, period):
-        provider_cost += item.cost_nanorupees or 0
-        unpriced += item.cost_nanorupees is None
+    provider_costs = db.execute(select(
+        ProviderUsage.operation,
+        func.coalesce(func.sum(ProviderUsage.cost_nanorupees), 0),
+        func.count().filter(ProviderUsage.cost_nanorupees.is_(None)),
+    ).select_from(ProviderUsage).outerjoin(
+        AttemptBilling, AttemptBilling.session_id == ProviderUsage.session_id,
+    ).where(period_usage_filter(organization_id, period)).group_by(ProviderUsage.operation)).all()
+    provider_cost = sum(row[1] for row in provider_costs)
+    unpriced = sum(row[2] for row in provider_costs)
     totals = db.execute(select(PaymentEvent.event_type, func.sum(PaymentEvent.amount_paise))
                         .join(Checkout, Checkout.id == PaymentEvent.checkout_id)
                         .where(Checkout.organization_id == organization_id, PaymentEvent.created_at >= start, PaymentEvent.created_at < end)
                         .group_by(PaymentEvent.event_type)).all()
     events = dict(totals)
+    captured = events.get("payment.captured", 0)
+    refunded = events.get("refund.processed", 0)
+    invoiced, paid = db.execute(select(
+        func.coalesce(func.sum(Invoice.amount_paise), 0), func.coalesce(func.sum(Invoice.paid_paise), 0),
+    ).where(Invoice.organization_id == organization_id, Invoice.period == period)).one()
+    pending, review, settled, payg = db.execute(select(
+        func.count().filter(AttemptBilling.state == "reserved"),
+        func.count().filter(AttemptBilling.state == "needs_review"),
+        func.count().filter(AttemptBilling.state == "settled"),
+        func.coalesce(func.sum(AttemptBilling.charge_paise).filter(AttemptBilling.state == "settled"), 0),
+    ).select_from(AttemptBilling).where(
+        AttemptBilling.organization_id == organization_id, AttemptBilling.period == period,
+    )).one()
+    allocations = {"subscription": Decimal(0), "recharge": Decimal(0)}
+    purchases = db.execute(select(
+        CreditLot.kind, Checkout.amount_paise, Checkout.refunded_paise,
+        func.max(Checkout.offer_snapshot["credits"].as_integer()), func.count(),
+    ).select_from(AttemptBilling).join(CreditLot, CreditLot.id == AttemptBilling.lot_id).join(
+        Checkout, Checkout.id == CreditLot.checkout_id,
+    ).where(
+        AttemptBilling.organization_id == organization_id, AttemptBilling.period == period,
+        AttemptBilling.state == "settled", AttemptBilling.mode == "credits",
+    ).group_by(CreditLot.id, CreditLot.kind, Checkout.amount_paise, Checkout.refunded_paise))
+    for kind, original, returned, credits, count in purchases:
+        retained_credits = credits - credits * returned // original
+        if retained_credits:
+            allocations[kind] += Decimal((original - returned) * count) / retained_credits
+    subscription = int(allocations["subscription"].quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    recharge = int(allocations["recharge"].quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    estimated = payg + subscription + recharge
+    overhead = db.scalar(select(OrganizationPeriodCost.overhead_paise).where(
+        OrganizationPeriodCost.organization_id == organization_id, OrganizationPeriodCost.period == period,
+    ))
+    missing_receipts = db.scalar(select(func.count()).select_from(AttemptBilling).where(
+        AttemptBilling.organization_id == organization_id, AttemptBilling.period == period,
+        AttemptBilling.state == "settled",
+        ~exists(select(1).where(
+            ProviderUsage.organization_id == organization_id, ProviderUsage.session_id == AttemptBilling.session_id,
+        )),
+    ))
     return {
         "period": period, "provider_cost_nanorupees": provider_cost, "unpriced_requests": unpriced,
-        "captured_paise": events.get("payment.captured", 0), "refunded_paise": events.get("refund.processed", 0),
+        "captured_paise": captured, "refunded_paise": refunded, "net_collected_paise": captured - refunded,
+        "cash_less_provider_cost_nanorupees": (captured - refunded) * NANORUPEES_PER_PAISE - provider_cost,
+        "invoiced_paise": invoiced, "invoice_paid_paise": paid,
+        "reserved_attempts": pending, "attempts_needing_review": review,
+        "settled_attempts": settled, "attempts_without_receipts": missing_receipts,
+        "payg_accrued_paise": payg, "subscription_allocated_paise": subscription,
+        "recharge_allocated_paise": recharge, "estimated_sales_paise": estimated, "overhead_paise": overhead,
+        "estimated_margin_nanorupees": (
+            (estimated - overhead) * NANORUPEES_PER_PAISE - provider_cost
+            if overhead is not None and not unpriced and not pending and not review and not missing_receipts else None
+        ),
+        "provider_cost_by_operation_nanorupees": {operation: cost for operation, cost, _ in provider_costs},
     }
+
+
+@router.put("/platform/billing/organizations/{organization_id}/summary/{period}/overhead")
+def set_monthly_overhead(
+    organization_id: uuid.UUID, period: str, payload: OverheadData, db: Database, admin: PlatformAdmin,
+):
+    period_bounds(period)
+    organization_lock(db, organization_id)
+    row = db.scalar(select(OrganizationPeriodCost).where(
+        OrganizationPeriodCost.organization_id == organization_id, OrganizationPeriodCost.period == period,
+    ))
+    if row is None:
+        row = OrganizationPeriodCost(organization_id=organization_id, period=period)
+        db.add(row)
+    row.overhead_paise = payload.overhead_paise
+    db.flush()
+    record_event(db, organization_id, admin.id, "billing.overhead.set", row.id)
+    commit(db, "Overhead could not be saved.")
+    return {"overhead_paise": row.overhead_paise}
 
 
 @router.post("/platform/billing/organizations/{organization_id}/usage/{usage_id}/reconcile")
@@ -165,7 +249,9 @@ def reconcile_usage(organization_id: uuid.UUID, usage_id: uuid.UUID, payload: Re
     row.cost_nanorupees = payload.cost_nanorupees
     row.rate_snapshot = {**row.rate_snapshot, "source": "manual_reconciliation"}
     if row.session_id:
-        attempt = db.scalar(select(AttemptBilling).where(AttemptBilling.session_id == row.session_id))
+        attempt = db.scalar(select(AttemptBilling).where(
+            AttemptBilling.session_id == row.session_id, AttemptBilling.organization_id == organization_id,
+        ))
         if attempt and attempt.state == "needs_review":
             attempt.state = "reserved"
     record_event(db, organization_id, admin.id, "billing.usage.reconciled", row.id)
@@ -183,6 +269,12 @@ def billing_dashboard(
     attempts = db.scalars(select(AttemptBilling).where(
         AttemptBilling.organization_id == organization_id, AttemptBilling.period == period,
     )).all()
+    completed = db.scalar(select(func.count()).select_from(AttemptBilling).join(
+        InterviewSession, InterviewSession.id == AttemptBilling.session_id,
+    ).where(
+        AttemptBilling.organization_id == organization_id, AttemptBilling.period == period,
+        InterviewSession.status == "COMPLETED",
+    ))
     lots = credit_lots(db, organization_id, now_utc())
     available = sum(max(0, balance) for _, balance in lots)
     accrued = sum(item.charge_paise for item in attempts)
@@ -202,7 +294,11 @@ def billing_dashboard(
         "spending_limit_paise": limit, "accrued_paise": accrued, "reserved_paise": held,
         "limit_warning": bool(limit and period == current_period() and (held + accrued) * 5 >= limit * 4),
         "provider_units": quantities, "billable_interviews": sum(item.state == "settled" for item in attempts),
-        "invoices": [expose(item, "id period amount_paise paid_paise") for item in invoices],
+        "unsettled_interviews": sum(item.state in {"reserved", "needs_review"} for item in attempts),
+        "campaign_attempts": len(attempts), "completed_campaign_attempts": completed,
+        "invoices": [{**expose(item, "id period amount_paise paid_paise"),
+                      "billable_interviews": item.snapshot.get("billable_interviews"),
+                      "credits_consumed": item.snapshot.get("credits_consumed")} for item in invoices],
         "offers": [offer_view(offer) for offer in offers], "checkouts": [checkout_view(row) for row in checkouts],
     }
 
@@ -278,11 +374,24 @@ def reconcile_checkout(checkout_id: uuid.UUID, db: Database, admin: PlatformAdmi
     if not checkout.provider_order_id:
         order = gateway.find_order(checkout)
         organization_lock(db, checkout.organization_id)
+        db.refresh(checkout, with_for_update=True)
         attach_provider_order(checkout, order)
         commit(db, "Order could not be reconciled.")
+    events = []
     for payment in gateway.payments(checkout):
-        if payment.get("status") == "captured":
-            apply_provider_payment(db, f"reconcile:{payment['id']}", "payment.captured", payment)
+        if payment.get("order_id") != checkout.provider_order_id:
+            raise HTTPException(409, "A provider payment was linked to a different order.")
+        if payment.get("status") in {"captured", "refunded"}:
+            events.append(("payment.captured", {**payment, "status": "captured"}))
+            if payment.get("amount_refunded") or payment["status"] == "refunded":
+                for refund in gateway.refunds(payment["id"]):
+                    if refund.get("payment_id") != payment["id"]:
+                        raise HTTPException(409, "A provider refund was linked to a different payment.")
+                    if refund.get("status") == "processed":
+                        events.append(("refund.processed", refund))
+    for event_type, entity in events:
+        apply_provider_payment(db, f"reconcile:{event_type}:{entity['id']}", event_type, entity)
+        db.flush()
     commit(db, "Payment could not be reconciled.")
     return checkout_view(checkout)
 

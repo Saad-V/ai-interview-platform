@@ -42,6 +42,8 @@ class InterviewSession(BaseModel):
     planned_duration_minutes: Mapped[int] = mapped_column(nullable=False)
 
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    preparation_token: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    preparation_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runtime_state_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     runtime_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
     user_id: Mapped[uuid.UUID | None] = mapped_column(

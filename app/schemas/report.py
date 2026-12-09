@@ -12,7 +12,33 @@ class ReportCreate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class EvidenceSpan(BaseModel):
+    start: int
+    end: int
+    quote: str
+
+
+class ReportFinding(BaseModel):
+    turn_id: uuid.UUID
+    turn_number: int
+    question: str
+    criterion_id: str
+    criterion: str
+    kind: str
+    awarded_score: int
+    maximum_score: int
+    spans: list[EvidenceSpan]
+    practice: str
+
+
+class EvidenceCoverage(BaseModel):
+    verified: int
+    total: int
+
+
 class InterviewReportResponse(BaseModel):
+    findings: list[ReportFinding] = Field(default_factory=list)
+    evidence_coverage: EvidenceCoverage | None = None
     rubric_version: str | None = None
     overall_score: float | None = Field(
         default=None,

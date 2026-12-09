@@ -41,6 +41,17 @@ class RazorpayGateway:
     def payments(self, checkout):
         return self.request("GET", f"orders/{checkout.provider_order_id}/payments").get("items", [])
 
+    def refunds(self, payment_id):
+        page_size = 100
+        for offset in range(0, 1000, page_size):
+            items = self.request("GET", f"payments/{payment_id}/refunds", params={
+                "count": page_size, "skip": offset,
+            }).get("items", [])
+            yield from items
+            if len(items) < page_size:
+                return
+        raise HTTPException(409, "This payment has too many refunds to reconcile in one request.")
+
 
 def verify_webhook(raw: bytes, signature: str):
     if not settings.razorpay_webhook_secret:

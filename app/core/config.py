@@ -12,13 +12,19 @@ class Settings(BaseSettings):
     database_url: str
     llm_provider: Literal["sarvam"] = "sarvam"
     sarvam_api_key: str | None = None
-    sarvam_base_url: str = "https://api.sarvam.ai/v1"
+    sarvam_base_url: str = "https://api.sarvam.ai/v2"
     sarvam_model: str = "sarvam-105b-conversations"
     sarvam_preparation_model: str | None = None
     sarvam_live_model: str | None = None
     sarvam_evaluation_model: str | None = None
     sarvam_report_model: str | None = None
     sarvam_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    sarvam_live_stream: bool = True
+    sarvam_speech_enabled: bool = False
+    sarvam_tts_model: Literal["bulbul:v4-flash", "bulbul:v3"] = "bulbul:v4-flash"
+    sarvam_tts_speaker: str | None = None
+    sarvam_speech_segment_seconds: int = Field(default=90, ge=15, le=180)
+    interview_preparation_lease_seconds: int = Field(default=600, ge=300, le=1800)
     sarvam_max_output_tokens: int = Field(default=2048, gt=0, le=16384)
     # Blueprints contain several questions and a rubric for each one. Keep a
     # separate, larger budget so shorter profile/evaluation calls stay cheap.

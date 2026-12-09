@@ -130,6 +130,18 @@ class Invoice(BaseModel):
     snapshot: Mapped[dict] = mapped_column(JSON)
 
 
+class OrganizationPeriodCost(BaseModel):
+    __tablename__ = "billing_organization_period_costs"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "period", name="uq_billing_org_period_cost"),
+        CheckConstraint("overhead_paise >= 0", name="ck_billing_overhead_nonnegative"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    period: Mapped[str] = mapped_column(String(7))
+    overhead_paise: Mapped[int] = mapped_column(BigInteger)
+
+
 class PaymentEvent(BaseModel):
     __tablename__ = "billing_payment_events"
 

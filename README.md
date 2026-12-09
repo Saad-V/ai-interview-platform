@@ -1,8 +1,8 @@
 # AiiN — AI-Powered Mock Interview Platform
 
-AiiN turns a resume and a job description into a tailored mock interview. AI generates the questions and evaluates rubric evidence; application code validates the scores, calculates all totals and percentages, and applies fixed recommendation thresholds.
+AiiN turns a resume and a job description into a tailored mock interview. Sarvam generates interview questions and rubric judgments. The application verifies transcript evidence, calculates scores, and produces a preparation roadmap.
 
-**Stack:** FastAPI · PostgreSQL (Neon) · SQLAlchemy · Google Gemini · React
+**Stack:** FastAPI · PostgreSQL (Neon) · SQLAlchemy · Sarvam · React
 
 ---
 
@@ -26,6 +26,8 @@ An organization owner can approve one identified platform administrator for one 
 The tenant API tests run against SQLite by default. To verify PostgreSQL behavior, point `WORKSPACE_TEST_POSTGRES_URL` at a disposable PostgreSQL database with permission to create schemas and run `python -m pytest tests/test_organization_workspaces.py`. The tests create isolated schemas and remove them on exit.
 
 ## Campaigns, ingestion and billing
+
+For interview voice modes, reconnect behavior, and initial speech benchmarks, see the [Phase 4 voice guide](docs/phase-4-voice.md).
 
 Apply Alembic revision `73b0f582a6ca` on an isolated environment before deployment. After applying it, run the API and both workers against the same PostgreSQL database and private storage volume.
 
@@ -55,65 +57,16 @@ The campaign integration tests use simulated provider responses. Configure Googl
 
 ## How It Works
 
-1. **Upload** — candidate submits a resume (PDF/DOCX/TXT/DOC*) and a job description
-2. **Parse** — text is extracted and sent to Gemini to build structured `CandidateProfile` and `JobProfile` objects
-3. **Blueprint** — Gemini generates tailored questions and question-specific evidence checks; the backend enforces the fixed question count, section mix, difficulty, and scoring rubric
-4. **Interview loop** — a single endpoint (`POST /{id}/answer`) drives the whole interview:
-   - Gemini evaluates each fixed rubric criterion and returns answer excerpts as evidence
-   - The backend validates evidence and score bounds, then calculates per-answer scores
-   - The turn (question, answer, evaluation) is persisted
-   - The service checks the blueprint for a next question:
-     - **If one exists**, it's returned immediately, the candidate keeps going
-     - **If none is left**, the same call calculates the final scores and recommendation in code, asks Gemini only for a narrative synthesis, marks the session `COMPLETED`, and returns the report
-   - This means there's no separate "end interview" step, the last answer and the report come back in one response
+1. Upload the resume and job description, or start an institutional campaign using its pinned documents.
+2. Prepare a question blueprint from structured candidate and role profiles. The backend enforces question count, difficulty, section mix, and the rubric.
+3. Submit typed or spoken answers. The adaptive controller advances, clarifies, or follows up within the session limits. Each committed answer queues an independent evaluation.
+4. Finish the interview or reach the session limit. After answer evaluation, the worker publishes transcript-backed findings and a preparation roadmap. The report shows evidence coverage and includes numeric totals when every rubric judgment is supported.
 
-```mermaid
-sequenceDiagram
-    participant FE as Frontend
-    participant API as API Routes
-    participant SVC as Services
-    participant AI as Gemini AI
-    participant DB as PostgreSQL
-
-    FE->>API: Create session + upload resume/JD
-    API->>SVC: Validate & store
-    SVC->>DB: Persist session, resume, JD
-
-    FE->>API: Start interview
-    SVC->>AI: Extract candidate + job profiles
-    AI-->>SVC: Structured profiles
-    SVC->>AI: Generate interview blueprint
-    AI-->>SVC: Questions + scoring criteria
-    SVC->>DB: Persist blueprint
-    SVC->>DB: status → READY
-
-    FE->>API: Begin interview
-    SVC->>DB: status → IN_PROGRESS
-    DB-->>FE: First question
-
-    loop Until blueprint is exhausted
-        FE->>API: Submit answer
-        SVC->>AI: Evaluate answer against scoring criteria
-        AI-->>SVC: Score + feedback
-        SVC->>DB: Persist conversation turn
-
-        alt Next question exists in blueprint
-            DB-->>FE: Next question
-        else No questions left
-            SVC->>AI: Generate final report from all turns
-            AI-->>SVC: Scores + strengths/weaknesses + recommendation
-            SVC->>DB: Persist report
-            SVC->>DB: status → COMPLETED
-            DB-->>FE: Final interview report
-        end
-    end
-```
-
----
+See the [Phase 5 operations guide](docs/phase-5-operations.md) for report release, monthly reconciliation, deployment, and recovery.
 
 ## Architecture
 
-Layered architecture: routes stay thin, all business logic lives in services, all SQL is isolated in a repository layer.
+FastAPI routes enforce workspace permissions and coordinate services, repositories, and workers.
 
 ```mermaid
 graph TB
@@ -128,17 +81,19 @@ graph TB
     end
     subgraph "Service Layer"
         IS["Interview Service"]
-        AI_SVCS["Profile / Blueprint / Evaluation / Report Services"]
+        AI_SVCS["Profile / Blueprint / Live Interview Services"]
     end
     subgraph "AI Layer"
-        LLM["Gemini Client — retries, fallback, key rotation"]
+        LLM["Sarvam · structured generation, speech, and usage metering"]
     end
     subgraph "Data Layer"
         REPOS["Repositories"]
         DB["PostgreSQL (Neon)"]
     end
 
-    FE -->|HTTP| MAIN
+    WORKER["Evaluation and organization workers"] --> DB
+    WORKER --> LLM
+    FE -->|HTTP and WebSocket| MAIN
     MAIN --> R1 & R2 & R3
     R1 --> IS
     IS --> AI_SVCS
@@ -155,9 +110,8 @@ graph TB
 
 | Decision | Why |
 |---|---|
-| **Structured AI output** (`response_schema` on every Gemini call) | Every AI response is validated against a Pydantic schema — no brittle regex parsing of free-form text |
-| **Model + key fallback chain** in the Gemini client | Retries with exponential backoff, falls back across models (`gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.1-flash-lite`), and alternates API keys to survive rate limits and 503s |
-| **Repository pattern** | All SQL isolated from business logic — services never touch the DB directly |
+| **Structured AI output** | Pydantic validates Sarvam responses before they enter runtime state |
+| **Durable evaluation queue** | PostgreSQL leases and claim generations protect results during worker failover |
 | **State machine on interview status** | Prevents invalid transitions (e.g. can't submit an answer to a completed interview) |
 | **STT-aware evaluation prompt** | Answer scoring explicitly discounts transcription artifacts instead of penalizing candidates for them |
 
@@ -205,21 +159,7 @@ Every answer is scored out of 10 using the same fixed criteria:
 | Reasoning | 2 | Logical explanation, application, or justified trade-offs |
 | Communication | 2 | Clarity, structure, and directness; not grammar, accent, or transcription artifacts |
 
-The model assigns criterion points and cites verbatim answer evidence. The
-backend rejects out-of-range points, missing/duplicate criteria, and evidence
-that does not occur in the answer. It computes the overall percentage as total
-awarded points divided by total possible points; technical and communication
-percentages are calculated separately from their fixed rubric maxima.
-Recommendations are code-defined: Strong Hire at 85+, Hire at 70-84.99,
-Borderline at 55-69.99, and No Hire below 55. The model writes only the
-qualitative report summary, strengths, and improvement areas.
-
-Language-model interpretation of a natural-language answer remains a
-judgment—not a fully deterministic fact. The fixed rubric, evidence excerpts,
-versioned prompts, bounds checks, and backend arithmetic make that judgment
-visible and auditable, but not perfectly repeatable across model versions.
-Existing reports remain unchanged and are labeled as legacy AI estimates;
-they are not retroactively presented as current-rubric scores.
+The model assigns criterion points and cites answer evidence. The worker validates the rubric, matches cited text to transcript spans, and calculates totals in code. Findings retain the original answer excerpt and question reference. An unsupported criterion stays unscored in published feedback. Reports with limited evidence show partial feedback.
 
 ---
 
@@ -285,7 +225,7 @@ app/
 ├── schemas/                 # Pydantic request/response schemas
 ├── repositories/            # Database queries & CRUD
 ├── services/                # Business logic
-├── ai/                      # Gemini/LLM integration
+├── ai/                      # Sarvam and structured LLM integration
 └── utils/                   # Utility functions
 
 ---
@@ -365,7 +305,7 @@ erDiagram
 ```
 
 - **`CandidateProfile`, `JobProfile`, `InterviewBlueprint`, and `Report` all store their AI output as `jsonb`** rather than being normalized into columns — the shape of an AI-generated profile or blueprint can evolve without a migration, and Postgres's `jsonb` still lets you index/query into it if needed later.
-- **`InterviewBlueprint.model_used` is tracked per row** — since the Gemini client falls back across models, you always know which model actually generated a given interview's questions.
+- Each interview blueprint records the model that generated it.
 - **`ConversationTurn` stores both `exchange_json` and `evaluation_json` separately** — the raw Q&A exchange is kept distinct from the AI's scoring of it, so re-evaluating an answer later wouldn't require re-storing the exchange.
 
 ---
@@ -380,7 +320,8 @@ pip install -r requirements.txt
 
 # configure environment
 cp .env.example .env
-# set DATABASE_URL, GEMINI_API_KEY, GEMINI_API_KEY_2
+# Set DATABASE_URL, SARVAM_API_KEY and JWT_SECRET_KEY.
+alembic upgrade head
 
 # run
 uvicorn app.main:app --reload
@@ -394,7 +335,7 @@ API docs are auto-generated by FastAPI at `/docs` once the server is running.
 
 - **Backend:** FastAPI, SQLAlchemy, Pydantic / Pydantic Settings
 - **Database:** PostgreSQL (hosted on Neon)
-- **AI:** Google Gemini (structured output via `response_schema`)
+- **AI:** Sarvam Token Factory with structured output, plus optional Sarvam speech
 - **Document parsing:** PyMuPDF (PDF), python-docx (DOCX)
 - **Frontend:** React
 
@@ -405,38 +346,6 @@ V Muhammed Saad Sabeel
 
 ## Background evaluation and report worker
 
-Answer evaluation and final report generation run outside the live interview request.
-Run the API and the worker as separate processes against the same PostgreSQL database.
-The API commits each answer and its evaluation job in one transaction; the report job
-waits until all answer jobs are completed or have exhausted their retries.
+Run `python -m app.workers.run` alongside the API and the organization worker. Configure `EVALUATION_WORKER_POLL_SECONDS`, `EVALUATION_JOB_LEASE_SECONDS`, and `EVALUATION_JOB_MAX_ATTEMPTS` in the backend environment. The report page checks the compact report endpoint with bounded backoff and offers a manual refresh.
 
-```powershell
-# Terminal 1: API
-uvicorn app.main:app --reload
-
-# Terminal 2: durable answer-evaluation/report worker
-python -m app.workers.run
-```
-
-Configure `EVALUATION_WORKER_POLL_SECONDS`, `EVALUATION_JOB_LEASE_SECONDS`, and
-`EVALUATION_JOB_MAX_ATTEMPTS` in the backend environment. Apply database migrations
-before starting either process:
-
-```powershell
-alembic upgrade head
-```
-
-The report page polls the session detail endpoint while `report_status` is `PENDING`
-or `PROCESSING`. It displays generated strengths and improvement areas when the worker
-finishes. If answer evaluation exhausts its retries, the report is still generated
-from the available transcript and completed evaluations and is marked `PARTIAL`;
-numeric aggregate scores are withheld for incomplete evaluation sets.
-
-For asynchronous per-answer rubric evaluation, configure
-`SARVAM_EVALUATION_MAX_OUTPUT_TOKENS` independently from the live interviewer
-and general model budget. The default is 4096 tokens; ensure this is within
-your Token Factory plan limit. Background evaluations make one model call in
-audit mode (unverifiable evidence is scrubbed rather than prompting a second
-full generation). Max-token truncation and deterministic credential/quota
-errors are terminal job failures; transient network and provider availability
-errors retain bounded retries.
+Configure `SARVAM_EVALUATION_MAX_OUTPUT_TOKENS` within your Token Factory limits. The default is 4096 tokens. Background evaluation makes one model call per attempt. Transient provider errors use bounded retries. Truncation and deterministic credential or quota errors end the job. The report worker synthesizes findings directly from the verified rubric evidence.

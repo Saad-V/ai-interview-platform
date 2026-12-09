@@ -72,6 +72,7 @@ def generate_structured_output(
     """Generate and validate a Pydantic response through the configured provider."""
     provider = _registry.get()
     model = _model_for_task(task)
+    stream = task == "live" and settings.sarvam_live_stream and settings.sarvam_base_url.rstrip("/").endswith("/v2")
     return provider.generate_structured_output(
         model=model,
         system_prompt=system_prompt,
@@ -79,6 +80,7 @@ def generate_structured_output(
         response_schema=response_schema,
         temperature=temperature,
         max_output_tokens=max_output_tokens,
+        **({"stream": True} if stream else {}),
     )
 
 
@@ -114,15 +116,10 @@ def validate_provider_configuration() -> None:
 
     base_version = settings.sarvam_base_url.rstrip("/").rsplit("/", 1)[-1]
     all_models = {model for model in configured_models if model}
-    v1_only_models = {"sarvam-105b-conversations"}
     v2_only_models = {
         "glm5.3", "glm5.3-flash", "gemma4",
         "deepseekv4.1-flash-1017", "deepseekv4-pro", "kimi-k3.1-pro",
     }
-    if base_version == "v2" and all_models & v1_only_models:
-        raise LLMConfigurationError(
-            "sarvam-105b-conversations requires SARVAM_BASE_URL=https://api.sarvam.ai/v1."
-        )
     if base_version == "v1" and all_models & v2_only_models:
         raise LLMConfigurationError(
             "The configured Token Factory model requires SARVAM_BASE_URL=https://api.sarvam.ai/v2."

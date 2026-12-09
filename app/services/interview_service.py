@@ -1,6 +1,7 @@
 import uuid
 import logging
 import json
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
@@ -18,9 +19,7 @@ from app.ai.providers.errors import (
 )
 from app.models.interview_session import InterviewSession
 from app.models.campaign import CampaignAttempt, ResumeVersion
-from app.repositories.candidate_profile_repository import CandidateProfileRepository
 from app.repositories.interview_blueprint_repository import InterviewBlueprintRepository
-from app.repositories.job_profile_repository import JobProfileRepository
 from app.schemas.interview_blueprint import InterviewBlueprintCreate
 from app.schemas.interview_history import (
     AnswerEvaluationResponse,
@@ -35,8 +34,6 @@ from app.repositories.interview_repository import InterviewRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.repositories.job_description_repository import JobDescriptionRepository
 from app.core.config import settings
-from app.schemas.candidate_profile import CandidateProfileCreate
-from app.schemas.job_profile import JobProfileCreate
 from app.services.candidate_profile_service import generate_candidate_profile
 from app.services.interview_blueprint_service import generate_interview_blueprint
 from app.services.job_profile_service import generate_job_profile
@@ -47,7 +44,7 @@ from app.services.document_parser_service import (
 from app.core.enums import InterviewStatus
 from app.core.interview_design import RUBRIC_VERSION
 from app.repositories.conversation_turn import ConversationTurnRepository
-from app.schemas.interview_runtime_schema import QuestionResponse
+from app.schemas.interview_runtime_schema import QuestionResponse, SubmitAnswerRequest, SubmitAnswerResponse
 from app.ai.schemas import CandidateProfileSchema, LiveInterviewDecisionSchema
 from app.repositories.interview_runtime_repository import InterviewRuntimeRepository
 from app.services.interview_runtime.controller import (
@@ -65,13 +62,12 @@ from app.services.interview_runtime.state import (
 )
 from app.repositories.report_repository import ReportRepository
 from app.schemas.report import InterviewReportResponse, ReportCreate
+from app.services.report_evidence import public_answer_evaluation
 
 interview_repository = InterviewRepository()
 resume_repository = ResumeRepository()
 job_description_repository = JobDescriptionRepository()
 
-candidate_profile_repository = CandidateProfileRepository()
-job_profile_repository = JobProfileRepository()
 interview_blueprint_repository = InterviewBlueprintRepository()
 conversation_turn_repository = ConversationTurnRepository()
 report_repository = ReportRepository()
@@ -184,6 +180,7 @@ def get_interview_turn_history(
     for turn in turns:
         exchange = turn.exchange_json or {}
         evaluation = turn.evaluation_json
+        answer = exchange.get("candidate_answer", exchange.get("answer", exchange.get("response", "")))
         history.append(ConversationTurnHistoryResponse(
             id=turn.id,
             interview_session_id=turn.interview_session_id,
@@ -193,12 +190,9 @@ def get_interview_turn_history(
             section_title=exchange.get("section_title", exchange.get("section", "Interview")),
             question=exchange.get("question", ""),
             question_type=exchange.get("question_type", "MAIN"),
-            candidate_answer=exchange.get(
-                "candidate_answer",
-                exchange.get("answer", exchange.get("response", "")),
-            ),
+            candidate_answer=answer,
             evaluation=(
-                AnswerEvaluationResponse.model_validate(evaluation)
+                AnswerEvaluationResponse.model_validate(public_answer_evaluation(evaluation, answer))
                 if evaluation is not None
                 else None
             ),
@@ -225,7 +219,7 @@ def start_interview(
             status_code=404,
             detail="Interview session not found.",
         )
-    if interview.status != InterviewStatus.CREATED:
+    if interview.status not in {InterviewStatus.CREATED, InterviewStatus.PARSING}:
         raise HTTPException(
             status_code=400,
             detail="Interview preparation already started.",
@@ -244,10 +238,11 @@ def start_interview(
 
     # Compare-and-set prevents two concurrent /start requests from both
     # spending tokens to prepare the same interview.
-    if not interview_repository.claim_for_preparation(db, interview_session_id):
+    token = uuid.uuid4()
+    if not interview_repository.claim_for_preparation(db, interview_session_id, token):
         raise HTTPException(
             status_code=409,
-            detail="Interview preparation has already started.",
+            detail="Interview preparation is in progress. Retry after it finishes.",
         )
 
     try:
@@ -287,21 +282,6 @@ def start_interview(
             candidate_profile = saved_profile if saved_profile is not None else candidate_profile_future.result()
             job_profile = job_profile_future.result()
 
-        candidate_profile_repository.create_or_update(
-            db=db,
-            candidate_profile=CandidateProfileCreate(
-                interview_session_id=interview_session_id,
-                profile_json=candidate_profile.model_dump(),
-            ),
-        )
-        job_profile_repository.create_or_update(
-            db=db,
-            job_profile=JobProfileCreate(
-                interview_session_id=interview_session_id,
-                profile_json=job_profile.model_dump(),
-            ),
-        )
-
         blueprint = generate_interview_blueprint(
             candidate_profile=candidate_profile,
             job_profile=job_profile,
@@ -310,38 +290,26 @@ def start_interview(
             **({"campaign_context": campaign_context} if campaign_context is not None else {}),
         )
 
-        interview_blueprint_repository.create_or_update(
+        if not interview_repository.complete_preparation(
             db=db,
+            interview_session_id=interview_session_id,
+            token=token,
+            candidate=candidate_profile.model_dump(),
+            job=job_profile.model_dump(),
             blueprint=InterviewBlueprintCreate(
                 interview_session_id=interview_session_id,
                 blueprint_json=blueprint.model_dump(),
                 model_used=settings.sarvam_preparation_model or settings.sarvam_model,
             ),
-        )
-
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.READY,
-        )
+        ):
+            raise HTTPException(409, "Interview preparation was restarted. Reconnect to continue.")
         return {"Message": "Interview Session Started Successfully"}
 
     except DocumentParserError as exc:
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.CREATED,
-        )
+        interview_repository.release_preparation(db, interview_session_id, token)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        # Preparation is retryable: reset status so the user can correct the
-        # input/provider issue and retry. Repository upserts make partial saved
-        # profiles safe to replace on a subsequent attempt.
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.CREATED,
-        )
+        interview_repository.release_preparation(db, interview_session_id, token)
         if isinstance(
             exc,
             (LLMUnavailableError, LLMTimeoutError, LLMConnectionError, LLMRateLimitError),
@@ -368,7 +336,7 @@ def begin_interview(
     if interview.status == InterviewStatus.IN_PROGRESS:
         state = interview.runtime_state_json
         if state and state.get("current_question"):
-            return question_response(state, action=state.get("last_action", "START"))
+            return question_response(state, action=state.get("last_action", "START"), duration_minutes=interview.planned_duration_minutes)
 
         blueprint = interview_blueprint_repository.get_by_session_id(
             db=db,
@@ -425,11 +393,11 @@ def begin_interview(
             if latest_state and latest_state.get("current_question"):
                 return question_response(
                     latest_state,
-                    action=latest_state.get("last_action", "START"),
+                    action=latest_state.get("last_action", "START"), duration_minutes=latest.planned_duration_minutes,
                 )
             raise HTTPException(status_code=409, detail="Interview runtime could not be initialized.")
 
-        return question_response(recovered_state, action="START")
+        return question_response(recovered_state, action="START", duration_minutes=interview.planned_duration_minutes)
 
     if interview.status != InterviewStatus.READY:
         raise HTTPException(status_code=400, detail="Interview is not ready to begin.")
@@ -461,11 +429,11 @@ def begin_interview(
         if latest and latest.status == InterviewStatus.IN_PROGRESS and latest.runtime_state_json:
             return question_response(
                 latest.runtime_state_json,
-                action=latest.runtime_state_json.get("last_action", "START"),
+                action=latest.runtime_state_json.get("last_action", "START"), duration_minutes=latest.planned_duration_minutes,
             )
         raise HTTPException(status_code=409, detail="Interview has already been started.")
 
-    return question_response(initial_state, action="START")
+    return question_response(initial_state, action="START", duration_minutes=interview.planned_duration_minutes)
 
 
 def _fallback_live_decision() -> LiveInterviewDecisionSchema:
@@ -490,6 +458,69 @@ def submit_answer(
     db: Session,
     interview_session_id: uuid.UUID,
     answer: str,
+    *,
+    request: SubmitAnswerRequest | None = None,
+):
+    if request is None or request.submission_id is None:
+        return _submit_answer(db, interview_session_id, answer)
+    fingerprint = hashlib.sha256(f"{request.input_mode}\0{answer.strip()}".encode()).hexdigest()
+    lease, saved = runtime_repository.claim_answer(db, interview_session_id, request, fingerprint)
+    if saved is not None:
+        return saved
+    try:
+        return _submit_answer(db, interview_session_id, answer, receipt_token=lease, request=request)
+    except Exception:
+        runtime_repository.release_answer(db, lease)
+        raise
+
+
+def _pending_report(interview_session_id: uuid.UUID, answer_count: int) -> ReportCreate:
+    return ReportCreate(
+        interview_session_id=interview_session_id,
+        overall_score=None,
+        pdf_storage_path=None,
+        report_json={
+            "rubric_version": RUBRIC_VERSION,
+            "overall_score": None,
+            "technical_score": None,
+            "communication_score": None,
+            "total_awarded_score": None,
+            "total_maximum_score": None,
+            "question_count": answer_count,
+            "strengths": [],
+            "areas_for_improvement": [],
+            "summary": "Your interview is complete. Answer evaluations and the final report are being prepared.",
+            "recommendation": "",
+            "report_status": "PENDING",
+            "evaluation_status": "PENDING",
+            "evaluated_answer_count": 0,
+            "failed_answer_count": 0,
+        },
+    )
+
+
+def finish_interview(db: Session, interview: InterviewSession):
+    if interview.status in {InterviewStatus.COMPLETED, InterviewStatus.FAILED}:
+        return
+    if interview.status != InterviewStatus.IN_PROGRESS or not interview.runtime_state_json:
+        raise HTTPException(409, "Only an active interview can be finished.")
+    version = interview.runtime_version
+    answered = interview_repository.count_turns(db, interview.id)
+    report = _pending_report(interview.id, answered) if answered else None
+    state = {**interview.runtime_state_json, "version": version + 1, "current_question": None, "last_action": "END"}
+    if not runtime_repository.complete_without_answer(db, interview.id, version, state, report):
+        db.refresh(interview)
+        if interview.status not in {InterviewStatus.COMPLETED, InterviewStatus.FAILED}:
+            raise HTTPException(409, "The interview changed. Reconnect and try again.")
+
+
+def _submit_answer(
+    db: Session,
+    interview_session_id: uuid.UUID,
+    answer: str,
+    *,
+    receipt_token: uuid.UUID | None = None,
+    request: SubmitAnswerRequest | None = None,
 ):
     interview = interview_repository.get_by_id(
         db=db,
@@ -538,6 +569,8 @@ def submit_answer(
         raise HTTPException(status_code=409, detail="The interview question bank is invalid.") from exc
 
     current = state["current_question"]
+    if request and (current["question_id"], state["version"]) != (request.question_id, request.runtime_version):
+        raise HTTPException(409, "This question is no longer current. Reconnect before answering.")
     current_main_id = current.get("parent_question_id") or current.get("question_id")
     asked_ids = list(state.get("asked_question_ids", []))
     remaining_questions = [item for item in question_bank if item["question_id"] not in asked_ids]
@@ -547,8 +580,9 @@ def submit_answer(
     previous_turns = conversation_turn_repository.get_by_session_id(
         db=db,
         interview_session_id=interview_session_id,
+        recent_limit=4,
     )
-    recent_turns = [turn.exchange_json or {} for turn in previous_turns[-4:]]
+    recent_turns = [turn.exchange_json or {} for turn in previous_turns]
     context = build_interview_controller_context(
         current_question=current,
         candidate_answer=answer,
@@ -563,7 +597,7 @@ def submit_answer(
     )
 
     try:
-        decision = decide_next_action(context)
+        decision = decide_next_action(context) if remaining_seconds > 0 else _fallback_live_decision()
     except LLMProviderError as exc:
         if isinstance(exc, LLMConfigurationError):
             raise
@@ -584,6 +618,7 @@ def submit_answer(
     elif action == "CLARIFY" and (clarification_count >= 1 or consecutive_followups >= 2):
         action = "ADVANCE"
 
+    remaining_seconds = interview.planned_duration_minutes * 60 - elapsed_seconds(state)
     if remaining_seconds <= 0 or decision.candidate_requested_stop:
         action = "END"
     elif action == "END":
@@ -613,7 +648,6 @@ def submit_answer(
 
     completed_main_ids = list(state.get("completed_main_question_ids", []))
     completed = False
-    report_response = None
     report_create = None
     interviewer_message = decision.interviewer_message.strip()
 
@@ -691,39 +725,27 @@ def submit_answer(
         "candidate_answer": answer,
         "controller_action": action,
         "controller_reason": decision.reason,
+        "input_mode": request.input_mode if request else "typed",
     }
-    transcript = [turn.exchange_json or {} for turn in previous_turns] + [exchange]
 
     if completed:
         next_state["current_question"] = None
         next_state["last_action"] = "END"
         next_state["completed_main_question_ids"] = completed_main_ids
-        # The final report is created as a pending placeholder. Answer scoring
-        # and narrative generation run in the durable worker after this commit.
-        report_data = {
-            "rubric_version": RUBRIC_VERSION,
-            "overall_score": None,
-            "technical_score": None,
-            "communication_score": None,
-            "total_awarded_score": None,
-            "total_maximum_score": None,
-            "question_count": len(transcript),
-            "strengths": [],
-            "areas_for_improvement": [],
-            "summary": "Your interview is complete. Answer evaluations and the final report are being prepared.",
-            "recommendation": "",
-            "report_status": "PENDING",
-            "evaluation_status": "PENDING",
-            "evaluated_answer_count": 0,
-            "failed_answer_count": 0,
+        report_create = _pending_report(interview_session_id, int(state["turn_number"]))
+    response = {
+        "interview_completed": completed,
+        "current_question": None if completed else question_response(next_state, action=action, duration_minutes=interview.planned_duration_minutes),
+        "report": InterviewReportResponse.model_validate(report_create.report_json).model_dump() if report_create else None,
+        "action": "END" if completed else action,
+    }
+    receipt_fields = {}
+    if receipt_token is not None:
+        receipt_fields = {
+            "receipt_token": receipt_token,
+            "response": SubmitAnswerResponse.model_validate(response).model_dump(mode="json"),
+            "voice_metrics": request.voice_metrics.model_dump(exclude_none=True) if request and request.voice_metrics else None,
         }
-        report_response = InterviewReportResponse.model_validate(report_data)
-        report_create = ReportCreate(
-            interview_session_id=interview_session_id,
-            overall_score=None,
-            report_json=report_data,
-            pdf_storage_path=None,
-        )
 
     if not runtime_repository.persist_answer_transition(
         db=db,
@@ -734,26 +756,11 @@ def submit_answer(
         exchange_json=exchange,
         completed=completed,
         report=report_create,
+        **receipt_fields,
     ):
         raise HTTPException(
             status_code=409,
             detail="Another answer was submitted for this interview. Refresh and continue from the latest question.",
         )
 
-    if completed:
-        return {
-            "interview_completed": True,
-            "current_question": None,
-            "report": report_response.model_dump() if report_response else None,
-            "action": "END",
-        }
-
-    # The response payload mirrors the persisted state exactly.
-    response_state = dict(next_state)
-    response_state["turn_number"] = int(state["turn_number"]) + 1
-    return {
-        "interview_completed": False,
-        "current_question": question_response(response_state, action=action),
-        "report": None,
-        "action": action,
-    }
+    return response

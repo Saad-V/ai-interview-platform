@@ -19,6 +19,7 @@ class StructuredOutputProvider(Protocol):
         response_schema: type[T],
         temperature: float,
         max_output_tokens: int | None = None,
+        stream: bool = False,
     ) -> T:
         """Generate JSON and validate it against ``response_schema``."""
         ...

@@ -42,8 +42,8 @@ export default function App() {
         <BrowserRouter>
           <AuthProvider>
             <Navbar />
-            <PageTransition>
-              <Routes>
+            <PageTransition>{(location) => (
+              <Routes location={location}>
                 <Route path="/" element={<LandingPage />} />
                 <Route
                   path="/sample-report"
@@ -69,13 +69,15 @@ export default function App() {
                   </Route>
                   <Route path="/setup" element={<SetupPage />} />
                   <Route path="/preparing" element={<PreparingPage />} />
+                  <Route path="/preparing/:sessionId" element={<PreparingPage />} />
                   <Route path="/interview" element={<InterviewPage />} />
+                  <Route path="/interview/:sessionId" element={<InterviewPage />} />
                   <Route path="/report" element={<ReportPage />} />
                   <Route path="/sessions" element={<SessionHistoryPage />} />
                   <Route path="/sessions/:sessionId" element={<SessionDetailPage />} />
                 </Route>
               </Routes>
-            </PageTransition>
+            )}</PageTransition>
           </AuthProvider>
         </BrowserRouter>
       </InterviewProvider>

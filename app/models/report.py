@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import TYPE_CHECKING
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy import ForeignKey
+from sqlalchemy import DateTime, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base_model import BaseModel
@@ -17,6 +18,7 @@ class Report(BaseModel):
     overall_score: Mapped[float | None] = mapped_column(nullable=True)
     report_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
     pdf_storage_path: Mapped[str] = mapped_column(nullable=True)
+    organization_released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     interview_session: Mapped["InterviewSession"] = relationship(back_populates="report")
 
 

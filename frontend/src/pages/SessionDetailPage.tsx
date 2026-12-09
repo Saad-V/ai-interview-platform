@@ -1,7 +1,9 @@
+import ReportEvidence from '../components/ReportEvidence';
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
 import { Link, useParams } from 'react-router-dom';
 import { sessionHistoryService } from '../services/sessionHistoryService';
+import { InterviewStatus } from '../types/interview';
 
 function getErrorMessage(error: unknown) {
   if (axios.isAxiosError(error)) {
@@ -32,6 +34,10 @@ export default function SessionDetailPage() {
       return sessionHistoryService.getSession(sessionId);
     },
     enabled: Boolean(sessionId),
+    refetchInterval: (query) => (
+      query.state.dataUpdateCount < 10 && ['PENDING', 'PROCESSING'].includes(query.state.data?.report?.report_status ?? '')
+        ? Math.min(15000, 1500 * (2 ** query.state.dataUpdateCount)) : false
+    ),
   });
   const turnsQuery = useQuery({
     queryKey: ['interview-history', sessionId, 'turns'],
@@ -90,6 +96,15 @@ export default function SessionDetailPage() {
           {' · '}{session.turn_count} {session.turn_count === 1 ? 'answer' : 'answers'}
         </p>
       </header>
+      {(session.status === InterviewStatus.READY || session.status === InterviewStatus.IN_PROGRESS || session.status === InterviewStatus.PARSING) && (
+        <Link className="primary-action mt-5" to={`${session.status === InterviewStatus.PARSING ? '/preparing' : '/interview'}/${session.id}`}>
+          Continue interview
+        </Link>
+      )}
+
+      {['PENDING', 'PROCESSING'].includes(session.report?.report_status ?? '') && (
+        <button className="text-link mt-4" type="button" onClick={() => void sessionQuery.refetch()}>Check report status</button>
+      )}
 
       {session.report ? (
         <>
@@ -125,7 +140,8 @@ export default function SessionDetailPage() {
             </div>
           </section>
 
-          <section className="grid gap-8 border-b border-border py-8 sm:grid-cols-2">
+          <ReportEvidence report={session.report} />
+          {!session.report.evidence_coverage && <section className="grid gap-8 border-b border-border py-8 sm:grid-cols-2">
             <div>
               <p className="eyebrow text-text-muted">Strengths</p>
               <ul className="mt-3 space-y-2 text-sm leading-6">
@@ -142,7 +158,7 @@ export default function SessionDetailPage() {
                 ))}
               </ul>
             </div>
-          </section>
+          </section>}
         </>
       ) : (
         <section className="border-b border-border py-7">
@@ -204,14 +220,14 @@ export default function SessionDetailPage() {
                                 <div className="flex items-start justify-between gap-4 text-sm">
                                   <span className="font-medium">{criterion.criterion}</span>
                                   <span className="mono text-text-secondary">
-                                    {criterion.awarded_score} / {criterion.maximum_score}
+                                    {criterion.awarded_score === null ? 'Unscored' : `${criterion.awarded_score} / ${criterion.maximum_score}`}
                                   </span>
                                 </div>
                                 <p className="mt-1 text-sm leading-6 text-text-secondary">
                                   {criterion.description}
                                 </p>
                                 <p className="mt-2 text-xs leading-5 text-text-muted">
-                                  Evidence: {criterion.evidence}
+                                  {criterion.evidence || 'No matching transcript excerpt.'}
                                 </p>
                               </li>
                             ))}
@@ -219,7 +235,7 @@ export default function SessionDetailPage() {
                         </div>
                       )}
                       <p className="text-sm leading-7 text-text-secondary">{turn.evaluation.feedback}</p>
-                      <div className="grid gap-5 sm:grid-cols-2">
+                      {Boolean(turn.evaluation.strengths.length || turn.evaluation.weaknesses.length) && <div className="grid gap-5 sm:grid-cols-2">
                         <div>
                           <p className="eyebrow text-text-muted">Strengths</p>
                           <ul className="mt-2 space-y-1 text-sm text-text-secondary">
@@ -236,17 +252,17 @@ export default function SessionDetailPage() {
                             ))}
                           </ul>
                         </div>
-                      </div>
+                      </div>}
                       {turn.evaluation.missing_topics.length > 0 && (
                         <p className="text-sm text-text-secondary">
                           <span className="font-medium text-text-primary">Topics to cover: </span>
                           {turn.evaluation.missing_topics.join(', ')}
                         </p>
                       )}
-                      <p className="text-sm leading-6 text-text-secondary">
+                      {turn.evaluation.suggested_improvement && <p className="text-sm leading-6 text-text-secondary">
                         <span className="font-medium text-text-primary">Suggested improvement: </span>
                         {turn.evaluation.suggested_improvement}
-                      </p>
+                      </p>}
                       {(turn.evaluation.technical_percentage !== null
                         || turn.evaluation.communication_percentage !== null) && (
                         <p className="mono text-text-muted">

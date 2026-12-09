@@ -6,12 +6,13 @@ import { buttonClass, downloadDocument, useWorkspaceContext } from '../../servic
 import { ActionError } from './WorkspaceLayout';
 
 type Offer = {id: string; name: string; months: number; credits: number; price_paise: number};
-type Invoice = {id: string; period: string; amount_paise: number; paid_paise: number};
+type Invoice = {id: string; period: string; amount_paise: number; paid_paise: number; billable_interviews: number | null; credits_consumed: number | null};
 type Checkout = {id: string; amount_paise: number; provider_order_id: string | null; public_key: string | null; status: string};
 type Dashboard = {
   period: string; mode: string | null; credits_available: number; credits_consumed: number; limit_warning: boolean;
   accrued_paise: number; reserved_paise: number; spending_limit_paise: number; suspended: boolean;
-  provider_units: Record<string, number>; billable_interviews: number;
+  provider_units: Record<string, number>; billable_interviews: number; unsettled_interviews: number;
+  campaign_attempts: number; completed_campaign_attempts: number;
   offers: Offer[]; invoices: Invoice[]; checkouts: Checkout[];
 };
 type CheckoutOptions = {
@@ -103,7 +104,8 @@ export default function BillingPage() {
           <div><dt>Reserved spending</dt><dd>{money(data.reserved_paise)}</dd></div>
         </dl>
         {data.limit_warning && <p role="status">Accrued and reserved usage is approaching the monthly limit of {money(data.spending_limit_paise)}.</p>}
-        <p className="text-sm">{data.billable_interviews} billable interviews</p>
+        <p className="text-sm">{data.billable_interviews} billable interviews · {data.unsettled_interviews} awaiting settlement</p>
+        <p className="text-sm">{data.completed_campaign_attempts} of {data.campaign_attempts} campaign attempts completed</p>
         {Object.entries(data.provider_units).map(([unit, value]) => <p className="text-sm" key={unit}>{unit.replaceAll('_', ' ')} · {value.toLocaleString()}</p>)}
         <button className="text-link" onClick={() => exportFile.mutate({period: data.period})}>Download usage CSV</button>
       </section>
@@ -121,7 +123,10 @@ export default function BillingPage() {
         <h2 className="text-xl font-semibold">Invoices</h2>
         <ul className="divide-y divide-border">
           {data.invoices.map((invoice) => <li key={invoice.id} className="flex flex-wrap justify-between gap-3 py-3">
-            <p>{invoice.period} · {money(invoice.amount_paise)} · {money(invoice.paid_paise)} paid</p>
+            <div>
+              <p>{invoice.period} · {money(invoice.amount_paise)} · {money(invoice.paid_paise)} paid</p>
+              {invoice.billable_interviews !== null && <p className="text-sm">{invoice.billable_interviews} interviews · {invoice.credits_consumed} credits consumed</p>}
+            </div>
             <div className="flex flex-wrap gap-3">
               <button className="text-link" onClick={() => exportFile.mutate({invoice, format: 'pdf'})}>PDF</button>
               <button className="text-link" onClick={() => exportFile.mutate({invoice, format: 'csv'})}>CSV</button>

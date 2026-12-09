@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.db.dependencies import get_db
@@ -22,8 +22,11 @@ from app.schemas.interview_session import (
     InterviewSessionCreate,
     InterviewSessionResponse,
 )
+from app.schemas.report import InterviewReportResponse
+from app.repositories.report_repository import ReportRepository
 from app.services.interview_service import begin_interview as begin_interview_service
 from app.services.interview_service import create_interview
+from app.services.interview_service import finish_interview
 from app.services.interview_service import (
     get_interview_history_detail,
     get_interview_history_page,
@@ -88,6 +91,19 @@ def get_interview_session_history(
     )
 
 
+@router.get("/{session_id}/report", response_model=InterviewReportResponse | None)
+def get_interview_report(
+    response: Response,
+    db: Session = Depends(get_db),
+    interview: InterviewSession = Depends(require_owned_interview_session),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    report = ReportRepository().get_by_session_id(db, interview.id)
+    if report is None:
+        return None
+    return {**(report.report_json or {}), "overall_score": report.overall_score}
+
+
 @router.get(
     "/{session_id}/turns",
     response_model=list[ConversationTurnHistoryResponse],
@@ -139,4 +155,11 @@ def submit_answer(
     interview: InterviewSession = Depends(require_owned_interview_session),
 ):
     with track_usage(session_scope(db, interview, "live_answer")):
-        return submit_answer_service(db=db, interview_session_id=session_id, answer=submit_answer_request.answer)
+        metadata = {"request": submit_answer_request} if submit_answer_request.submission_id is not None else {}
+        return submit_answer_service(db=db, interview_session_id=session_id, answer=submit_answer_request.answer, **metadata)
+
+
+@router.post("/{session_id}/finish", status_code=status.HTTP_204_NO_CONTENT)
+def finish(db: Session = Depends(get_db), interview: InterviewSession = Depends(require_owned_interview_session)):
+    finish_interview(db, interview)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

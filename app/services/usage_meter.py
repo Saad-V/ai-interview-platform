@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import select
 
@@ -17,6 +18,7 @@ class UsageScope:
     campaign_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
     operation: str = "inference"
+    runtime_version: int | None = None
 
 
 scope: ContextVar[UsageScope | None] = ContextVar("usage_scope", default=None)
@@ -41,16 +43,11 @@ def session_scope(db, interview, operation: str):
             .join(CampaignAttempt, CampaignAttempt.invitation_id == Invitation.id)
             .where(CampaignAttempt.session_id == interview.id)
         )
-    return UsageScope(interview.organization_id, interview.user_id, campaign_id, interview.id, operation)
+    return UsageScope(interview.organization_id, interview.user_id, campaign_id, interview.id, operation,
+                      getattr(interview, "runtime_version", None))
 
 
 def record_provider_usage(model: str, body: dict, outcome: str):
-    data = scope.get()
-    if data is None:
-        return
-    from app.db.session import session_local
-    from app.models.commerce import ProviderRate, ProviderUsage
-
     usage = body.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     prompt = usage.get("prompt_tokens")
@@ -65,12 +62,25 @@ def record_provider_usage(model: str, body: dict, outcome: str):
         reasoning = completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None
         if type(reasoning) is int and 0 <= reasoning <= output:
             quantities["reasoning_tokens"] = reasoning
+    request_id = body.get("id") if isinstance(body.get("id"), str) else None
+    record_metered_usage(model, quantities, outcome, request_id)
+
+
+def record_metered_usage(
+    model: str, quantities: dict[str, int | float], outcome: str, request_id: str | None = None, *, confirmed: bool = True,
+):
+    data = scope.get()
+    if data is None:
+        return
+    from app.db.session import session_local
+    from app.models.commerce import ProviderRate, ProviderUsage
+
     try:
         now = datetime.now(timezone.utc)
         with session_local.begin() as db:
             rates = {}
-            numerator = 0
-            priced = bool(quantities)
+            numerator = Decimal(0)
+            priced = bool(quantities) and confirmed
             for unit, count in quantities.items():
                 if count == 0 or unit == "reasoning_tokens":
                     continue
@@ -82,13 +92,13 @@ def record_provider_usage(model: str, body: dict, outcome: str):
                     priced = False
                     continue
                 rates[unit] = {"id": str(rate.id), "microrupees_per_million": rate.price_microrupees}
-                numerator += count * rate.price_microrupees
+                numerator += Decimal(str(count)) * rate.price_microrupees
             db.add(ProviderUsage(
                 organization_id=data.organization_id, student_id=data.student_id, campaign_id=data.campaign_id,
                 session_id=data.session_id, operation=data.operation, provider="sarvam", model=model,
-                provider_request_id=body.get("id") if isinstance(body.get("id"), str) else None,
+                provider_request_id=request_id,
                 outcome=outcome, quantities=quantities, rate_snapshot=rates,
-                cost_nanorupees=(numerator + 500) // 1000 if priced else None,
+                cost_nanorupees=int((numerator / 1000).to_integral_value(rounding=ROUND_HALF_UP)) if priced else None,
             ))
     except Exception:
         logger.exception("Could not persist provider usage receipt.")

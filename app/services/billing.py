@@ -46,18 +46,22 @@ def period_bounds(period: str):
         raise HTTPException(422, "Invalid billing period.") from exc
 
 
-def usage_for_period(db: Session, organization_id: uuid.UUID, period: str):
+def period_usage_filter(organization_id: uuid.UUID, period: str):
     start, end = period_bounds(period)
+    return and_(
+        ProviderUsage.organization_id == organization_id,
+        or_(
+            AttemptBilling.period == period,
+            and_(AttemptBilling.id.is_(None), ProviderUsage.created_at >= start, ProviderUsage.created_at < end),
+        ),
+    )
+
+
+def usage_for_period(db: Session, organization_id: uuid.UUID, period: str):
     return db.scalars(
         select(ProviderUsage)
         .outerjoin(AttemptBilling, AttemptBilling.session_id == ProviderUsage.session_id)
-        .where(
-            ProviderUsage.organization_id == organization_id,
-            or_(
-                AttemptBilling.period == period,
-                and_(AttemptBilling.id.is_(None), ProviderUsage.created_at >= start, ProviderUsage.created_at < end),
-            ),
-        )
+        .where(period_usage_filter(organization_id, period))
         .order_by(ProviderUsage.created_at, ProviderUsage.id)
     )
 
@@ -142,7 +146,7 @@ def settle_attempt(db: Session, billing: AttemptBilling, attempt: CampaignAttemp
         if attempt:
             attempt.state = "completed"
         return
-    if aware(attempt.created_at if attempt else session.created_at) + timedelta(hours=24) <= now_utc():
+    if session.status == InterviewStatus.FAILED or aware(attempt.created_at if attempt else session.created_at) + timedelta(hours=24) <= now_utc():
         if billing.lot_id is not None:
             db.add(CreditEntry(lot_id=billing.lot_id, session_id=session.id, event_key=f"{session.id}:release", kind="release", delta=1))
         billing.state = "released"
@@ -166,6 +170,7 @@ def reconcile_organization(db: Session, organization_id: uuid.UUID):
 
 
 def build_invoice(db: Session, organization_id: uuid.UUID, period: str) -> Invoice:
+    period_bounds(period)
     reconcile_organization(db, organization_id)
     if period >= current_period():
         raise HTTPException(409, "Only closed billing months can be invoiced.")
@@ -177,10 +182,21 @@ def build_invoice(db: Session, organization_id: uuid.UUID, period: str) -> Invoi
     )).all()
     if any(row.state in {"reserved", "needs_review"} for row in attempts):
         raise HTTPException(409, "This period still has unsettled usage; reconcile it before invoicing.")
-    lines = [{"session_id": str(row.session_id), "mode": row.mode, "charge_paise": row.charge_paise} for row in attempts if row.state == "settled"]
+    lines = [
+        {"session_id": str(row.session_id), "mode": row.mode, "charge_paise": row.charge_paise}
+        for row in sorted(attempts, key=lambda item: item.session_id) if row.state == "settled"
+    ]
+    units = {}
+    for receipt in usage_for_period(db, organization_id, period):
+        for unit, count in receipt.quantities.items():
+            units[unit] = units.get(unit, 0) + count
     invoice = Invoice(
         organization_id=organization_id, period=period, amount_paise=sum(item["charge_paise"] for item in lines),
-        snapshot={"currency": "INR", "lines": lines},
+        snapshot={
+            "currency": "INR", "lines": lines, "provider_units": units,
+            "credits_consumed": sum(item["mode"] == "credits" for item in lines),
+            "billable_interviews": len(lines), "closed_at": now_utc().isoformat(),
+        },
     )
     db.add(invoice)
     db.flush()

@@ -16,6 +16,7 @@ class EvaluationJob(BaseModel):
     __table_args__ = (
         UniqueConstraint("idempotency_key", name="uq_evaluation_jobs_idempotency_key"),
         Index("ix_evaluation_jobs_status_available", "status", "available_at"),
+        Index("ix_evaluation_jobs_status_locked", "status", "locked_at"),
         Index("ix_evaluation_jobs_session_status", "interview_session_id", "status"),
     )
 

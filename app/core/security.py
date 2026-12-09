@@ -56,6 +56,22 @@ def decode_access_token(token: str) -> dict[str, Any]:
     return payload
 
 
+def create_speech_ticket(user_id: str, session_id: str, version: int) -> str:
+    return jwt.encode(
+        {"sub": user_id, "type": "speech", "session": session_id, "version": version,
+         "exp": datetime.now(timezone.utc) + timedelta(seconds=45)},
+        _get_jwt_secret(), algorithm=JWT_ALGORITHM,
+    )
+
+
+def decode_speech_ticket(token: str, session_id: str) -> dict[str, Any]:
+    payload = jwt.decode(token, _get_jwt_secret(), algorithms=[JWT_ALGORITHM],
+                         options={"require": ["exp", "sub", "type", "session", "version"]})
+    if payload["type"] != "speech" or payload["session"] != session_id or type(payload["version"]) is not int:
+        raise jwt.InvalidTokenError("Invalid speech ticket.")
+    return payload
+
+
 def create_refresh_token() -> str:
     """Create a cryptographically random opaque refresh token."""
     return secrets.token_urlsafe(48)

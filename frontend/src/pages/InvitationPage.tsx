@@ -63,7 +63,7 @@ export default function InvitationPage() {
     sessionStorage.removeItem(inviteStorage);
     dispatch({ type: 'RESET' });
     dispatch({type: 'SET_SESSION', payload: { sessionId: attempt.session_id, status: attempt.status }});
-    navigate(attempt.status === InterviewStatus.CREATED ? '/preparing' : '/interview');
+    navigate(`${attempt.status === InterviewStatus.CREATED ? '/preparing' : '/interview'}/${attempt.session_id}`);
   }
 
   const start = useMutation({
@@ -125,7 +125,7 @@ export default function InvitationPage() {
             {microphone && <p className="text-sm" role="status">{microphone}</p>}</div>
           <label className="flex items-start gap-2">
             <input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} />
-            <span>I agree to submit the selected resume and my interview answers for this institution’s interview assessment.</span>
+            <span>I agree to submit the selected resume and my interview answers for this institution’s assessment. Authorized campaign staff may see a released report with excerpts from my answers.</span>
           </label>
           <button className={buttonClass} disabled={!version || !accepted || start.isPending} onClick={() => version && start.mutate(version.id)}>
             {start.isPending ? 'Starting…' : 'Start interview'}

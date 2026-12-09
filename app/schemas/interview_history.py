@@ -48,7 +48,7 @@ class EvaluationCriterionResponse(BaseModel):
     criterion: str
     description: str
     maximum_score: int
-    awarded_score: int
+    awarded_score: int | None
     evidence: str
     evidence_verified: bool = False
 

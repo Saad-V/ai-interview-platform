@@ -90,7 +90,7 @@ export default function SetupPage() {
       await jobDescriptionService.uploadJobDescription(session.id, jdFile);
 
       // Navigate to preparing
-      navigate('/preparing');
+      navigate(`/preparing/${session.id}`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {

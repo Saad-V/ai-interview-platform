@@ -12,6 +12,7 @@ type Profile = {
 type Dashboard = { profile: Profile; interviews: number; completed_interviews: number };
 type Resume = { id: string; interview_session_id: string; original_filename: string };
 type Invitation = { id: string; name: string; role: string; expires_at: string };
+type Performance = { id: string; completed_at: string; difficulty: string; overall_score: number };
 
 export default function StudentPage() {
   const { slug } = useParams();
@@ -50,6 +51,10 @@ function StudentWorkspace({ org, userId }: { org: Workspace; userId: string }) {
     queryKey: ['student-invitations', userId, org.id],
     queryFn: async ({ signal }) => (await api.get<Invitation[]>(`${endpoint}/invitations`, { signal })).data,
   });
+  const performance = useQuery({
+    queryKey: ['student-performance', userId, org.id],
+    queryFn: async ({ signal }) => (await api.get<Performance[]>(`${endpoint}/performance`, { signal })).data,
+  });
   const save = useMutation({
     mutationFn: async (data: FormData) => {
       const details = Object.fromEntries([...data].map(([key, value]) => [key, String(value).trim() || null]));
@@ -73,6 +78,18 @@ function StudentWorkspace({ org, userId }: { org: Workspace; userId: string }) {
       {dashboard.isPending && <p role="status">Loading student dashboard…</p>}
       <ActionError error={dashboard.error} />
       {dashboard.data && <Metrics values={{ Interviews: dashboard.data.interviews, Completed: dashboard.data.completed_interviews }} />}
+      <section className="card space-y-3 p-6">
+        <h3 className="text-xl font-semibold">Recent performance</h3>
+        <ActionError error={performance.error} />
+        {performance.isPending && <p role="status">Loading performance…</p>}
+        {performance.data?.length === 0 && <p className="text-text-secondary">Scores with full evidence coverage will appear here.</p>}
+        <ul className="divide-y divide-border">
+          {performance.data?.map((item) => <li className="flex flex-wrap items-center justify-between gap-3 py-2" key={item.id}>
+            <Link className="text-link" to={`/sessions/${item.id}`}>{new Date(item.completed_at).toLocaleDateString()} · {item.difficulty.toLowerCase()}</Link>
+            <span className="mono">{item.overall_score} / 100</span>
+          </li>)}
+        </ul>
+      </section>
       <section className="card space-y-2 p-6">
         <h3 className="text-xl font-semibold">Active invitations</h3>
         <ActionError error={invitations.error} />

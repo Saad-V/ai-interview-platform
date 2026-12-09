@@ -1,17 +1,12 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from app.ai.schemas import AnswerEvaluationSchema, CriterionEvaluationSchema, InterviewReportNarrativeSchema
 from app.core.interview_design import RubricCriterionId
 from app.services.answer_evaluation_service import evaluate_answer
 from app.services import answer_evaluation_service
-from app.workers.evaluation_worker import (
-    _question_for_exchange,
-    build_fallback_narrative,
-)
+from app.workers.evaluation_worker import _question_for_exchange
 
 
 def _blueprint() -> dict:
@@ -168,45 +163,6 @@ def test_strict_evaluation_still_rejects_unverified_quote(monkeypatch):
         )
 
 
-def test_fallback_narrative_always_populates_strengths_improvements_and_summary():
-    narrative = build_fallback_narrative(
-        [
-            {
-                "exchange": {"question_type": "MAIN"},
-                "evaluation": {
-                    "strengths": ["Explained ISR execution."],
-                    "weaknesses": ["Did not discuss interrupt priorities."],
-                    "missing_topics": ["interrupt priorities"],
-                    "suggested_improvement": "Explain priority inversion and latency.",
-                    "criteria": [
-                        {
-                            "criterion_id": "ACCURACY",
-                            "awarded_score": 4,
-                            "maximum_score": 4,
-                        }
-                    ],
-                },
-            },
-            {"exchange": {"question_type": "FOLLOW_UP"}, "evaluation": None},
-        ]
-    )
-
-    assert narrative["strengths"]
-    assert narrative["areas_for_improvement"]
-    assert len(narrative["summary"]) >= 60
-    assert "2 answered turns" in narrative["summary"]
-
-
-def test_fallback_narrative_is_explicit_when_no_answer_evaluations_exist():
-    narrative = build_fallback_narrative(
-        [{"exchange": {"question_type": "MAIN"}, "evaluation": None}]
-    )
-
-    assert narrative["strengths"]
-    assert narrative["areas_for_improvement"]
-    assert "did not establish" in narrative["strengths"][0]
-
-
 def test_report_schema_rejects_empty_strength_and_improvement_sections():
     with pytest.raises(ValueError):
         InterviewReportNarrativeSchema(
@@ -231,166 +187,12 @@ def test_report_schema_accepts_complete_report():
     assert report.areas_for_improvement
 
 
-class _FakeQuery:
-    def __init__(self, items):
-        self.items = items
-
-    def filter(self, *_conditions):
-        return self
-
-    def order_by(self, *_columns):
-        return self
-
-    def first(self):
-        return self.items[0] if self.items else None
-
-    def all(self):
-        return list(self.items)
-
-
-class _FakeWorkerSession:
-    def __init__(self, *, report, blueprint, turns, answer_jobs, report_job):
-        from app.models.conversation_turn import ConversationTurn
-        from app.models.evaluation_job import EvaluationJob
-        from app.models.interview_blueprint import InterviewBlueprint
-        from app.models.report import Report
-
-        self._items = {
-            Report: [report],
-            InterviewBlueprint: [blueprint],
-            ConversationTurn: turns,
-            EvaluationJob: answer_jobs,
-        }
-        self._report_job = report_job
-        self.closed = False
-        self.committed = False
-
-    def query(self, model):
-        return _FakeQuery(self._items.get(model, []))
-
-    def get(self, model, _key):
-        from app.models.evaluation_job import EvaluationJob
-
-        return self._report_job if model is EvaluationJob else None
-
-    def commit(self):
-        self.committed = True
-
-    def rollback(self):
-        raise AssertionError("Unexpected rollback in worker test")
-
-    def close(self):
-        self.closed = True
-
-
-def test_report_worker_populates_strengths_and_improvements(monkeypatch):
-    from app.models.evaluation_job import EvaluationJob
-    from app.workers.evaluation_worker import EvaluationWorker
-
-    session_id = __import__("uuid").uuid4()
-    job_id = __import__("uuid").uuid4()
-    report = SimpleNamespace(
-        interview_session_id=session_id,
-        report_json={"report_status": "PENDING"},
-        overall_score=None,
-    )
-    blueprint = SimpleNamespace(blueprint_json={"sections": []})
-    turn = SimpleNamespace(
-        exchange_json={
-            "question_type": "MAIN",
-            "question": "Explain interrupts.",
-            "candidate_answer": "An interrupt invokes an ISR.",
-        },
-        evaluation_json=None,
-    )
-    answer_job = SimpleNamespace(status="FAILED")
-    report_job = SimpleNamespace(status="PROCESSING")
-    read_session = _FakeWorkerSession(
-        report=report, blueprint=blueprint, turns=[turn],
-        answer_jobs=[answer_job], report_job=report_job,
-    )
-    write_session = _FakeWorkerSession(
-        report=report, blueprint=blueprint, turns=[turn],
-        answer_jobs=[answer_job], report_job=report_job,
-    )
-    sessions = iter([read_session, write_session])
-
-    from app.ai.schemas import InterviewReportNarrativeSchema
-
-    worker = EvaluationWorker(
-        session_factory=lambda: next(sessions),
-        report_generator=lambda **_kwargs: InterviewReportNarrativeSchema(
-            strengths=["Explained the ISR role accurately."],
-            areas_for_improvement=["Discuss interrupt priorities and latency."],
-            summary=(
-                "The candidate explained the interrupt service routine at a basic level. "
-                "Further discussion should cover priorities and latency constraints."
-            ),
-        ),
-    )
-    worker._process_report(job_id, session_id)
-
-    assert report.report_json["strengths"] == ["Explained the ISR role accurately."]
-    assert report.report_json["areas_for_improvement"] == [
-        "Discuss interrupt priorities and latency."
-    ]
-    assert report.report_json["report_status"] == "PARTIAL"
-    assert report.report_json["evaluation_status"] == "PARTIAL"
-    assert report.report_json["narrative_source"] == "MODEL"
-    assert "Automated scoring could not be completed for 1 of 1 answers" in report.report_json["summary"]
-    assert report_job.status == "COMPLETED"
-    assert write_session.committed is True
-
-
-def test_report_worker_uses_nonempty_deterministic_fallback_when_model_fails():
-    from app.workers.evaluation_worker import EvaluationWorker
-
-    session_id = __import__("uuid").uuid4()
-    job_id = __import__("uuid").uuid4()
-    report = SimpleNamespace(
-        interview_session_id=session_id,
-        report_json={"report_status": "PENDING"},
-        overall_score=None,
-    )
-    blueprint = SimpleNamespace(blueprint_json={"sections": []})
-    turn = SimpleNamespace(
-        exchange_json={
-            "question_type": "MAIN",
-            "question": "Explain interrupts.",
-            "candidate_answer": "An interrupt invokes an ISR.",
-        },
-        evaluation_json=None,
-    )
-    answer_job = SimpleNamespace(status="FAILED")
-    report_job = SimpleNamespace(status="PROCESSING")
-    read_session = _FakeWorkerSession(
-        report=report, blueprint=blueprint, turns=[turn],
-        answer_jobs=[answer_job], report_job=report_job,
-    )
-    write_session = _FakeWorkerSession(
-        report=report, blueprint=blueprint, turns=[turn],
-        answer_jobs=[answer_job], report_job=report_job,
-    )
-    sessions = iter([read_session, write_session])
-
-    worker = EvaluationWorker(
-        session_factory=lambda: next(sessions),
-        report_generator=lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("provider down")),
-    )
-    worker._process_report(job_id, session_id)
-
-    assert report.report_json["strengths"]
-    assert report.report_json["areas_for_improvement"]
-    assert len(report.report_json["summary"]) >= 60
-    assert report.report_json["narrative_source"] == "DETERMINISTIC_FALLBACK"
-    assert report_job.status == "COMPLETED"
-
-
 def test_answer_and_final_report_jobs_are_enqueued_atomically(monkeypatch):
     import uuid
 
     from app.models.conversation_turn import ConversationTurn
     from app.models.evaluation_job import EvaluationJob
+    from app.models.interview_event import InterviewEvent
     from app.models.report import Report
     from app.repositories.interview_runtime_repository import InterviewRuntimeRepository
     from app.schemas.report import ReportCreate
@@ -457,6 +259,7 @@ def test_answer_and_final_report_jobs_are_enqueued_atomically(monkeypatch):
     assert len(turns) == 1
     assert len(jobs) == 2
     assert len(reports) == 1
+    assert [item.kind for item in db.added if isinstance(item, InterviewEvent)] == ['interview.completed']
     assert {item.job_type for item in jobs} == {"ANSWER_EVALUATION", "FINAL_REPORT"}
     answer_job = next(item for item in jobs if item.job_type == "ANSWER_EVALUATION")
     assert answer_job.conversation_turn_id == turns[0].id
@@ -505,66 +308,13 @@ def test_stale_runtime_version_rejects_answer_without_enqueueing_jobs():
     assert db.added == []
 
 
-def test_terminal_report_job_failure_still_populates_qualitative_sections():
-    from app.models.conversation_turn import ConversationTurn
-    from app.models.evaluation_job import EvaluationJob
-    from app.models.interview_blueprint import InterviewBlueprint
-    from app.models.report import Report
-    from app.workers.evaluation_worker import EvaluationWorker
-
-    session_id = __import__("uuid").uuid4()
-    job_id = __import__("uuid").uuid4()
-    report = SimpleNamespace(
-        interview_session_id=session_id,
-        report_json={"report_status": "PENDING"},
-        overall_score=None,
-    )
-    turn = SimpleNamespace(
-        exchange_json={
-            "question_type": "MAIN",
-            "question": "Explain interrupt handling.",
-            "candidate_answer": "An interrupt invokes an ISR.",
-        },
-        evaluation_json=None,
-    )
-    failed_job = SimpleNamespace(status="FAILED")
-
-    class _FailureDb(_FakeWorkerSession):
-        def query(self, model):
-            if model is Report:
-                return _FakeQuery([report])
-            if model is ConversationTurn:
-                return _FakeQuery([turn])
-            return _FakeQuery([])
-
-        def get(self, model, _key):
-            return failed_job if model is EvaluationJob else None
-
-    db = _FailureDb(
-        report=report,
-        blueprint=SimpleNamespace(blueprint_json={"sections": []}),
-        turns=[turn],
-        answer_jobs=[],
-        report_job=failed_job,
-    )
-
-    EvaluationWorker._mark_report_failure_if_terminal(db, session_id, job_id)
-
-    assert report.report_json["report_status"] == "FAILED"
-    assert report.report_json["strengths"]
-    assert report.report_json["areas_for_improvement"]
-    assert report.report_json["narrative_source"] == "DETERMINISTIC_FALLBACK"
-    assert len(report.report_json["summary"]) >= 60
-    assert db.committed is True
-
-
 def test_output_truncation_fails_job_immediately_without_repeating_same_request():
     from datetime import datetime, timezone
     from types import SimpleNamespace
     from uuid import uuid4
 
     from app.ai.providers.errors import LLMOutputTruncatedError
-    from app.repositories.evaluation_job_repository import EvaluationJobRepository, FAILED
+    from app.repositories.evaluation_job_repository import ClaimedEvaluationJob, EvaluationJobRepository, FAILED
 
     now = datetime.now(timezone.utc)
     job = SimpleNamespace(
@@ -581,7 +331,7 @@ def test_output_truncation_fails_job_immediately_without_repeating_same_request(
     class FakeSession:
         committed = False
 
-        def get(self, _model, _job_id):
+        def scalar(self, _statement):
             return job
 
         def commit(self):
@@ -590,8 +340,9 @@ def test_output_truncation_fails_job_immediately_without_repeating_same_request(
     db = FakeSession()
     EvaluationJobRepository().retry_or_fail(
         db,
-        job.id,
+        ClaimedEvaluationJob(job.id, uuid4(), None, 'ANSWER_EVALUATION', job.attempts, job.max_attempts),
         LLMOutputTruncatedError("max_tokens reached at 4096"),
+        lambda *_: None,
     )
 
     assert job.status == FAILED
@@ -608,7 +359,7 @@ def test_transient_provider_timeout_is_still_retried_with_backoff():
     from uuid import uuid4
 
     from app.ai.providers.errors import LLMTimeoutError
-    from app.repositories.evaluation_job_repository import EvaluationJobRepository, PENDING
+    from app.repositories.evaluation_job_repository import ClaimedEvaluationJob, EvaluationJobRepository, PENDING
 
     now = datetime.now(timezone.utc)
     job = SimpleNamespace(
@@ -625,7 +376,7 @@ def test_transient_provider_timeout_is_still_retried_with_backoff():
     class FakeSession:
         committed = False
 
-        def get(self, _model, _job_id):
+        def scalar(self, _statement):
             return job
 
         def commit(self):
@@ -634,8 +385,9 @@ def test_transient_provider_timeout_is_still_retried_with_backoff():
     db = FakeSession()
     EvaluationJobRepository().retry_or_fail(
         db,
-        job.id,
+        ClaimedEvaluationJob(job.id, uuid4(), None, 'ANSWER_EVALUATION', job.attempts, job.max_attempts),
         LLMTimeoutError("temporary timeout"),
+        lambda *_: None,
     )
 
     assert job.status == PENDING

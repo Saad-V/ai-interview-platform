@@ -177,7 +177,7 @@ def test_provider_configuration_fails_fast_without_api_key(monkeypatch):
         llm.validate_provider_configuration()
 
 
-def test_provider_configuration_rejects_conversation_model_on_v2(monkeypatch):
+def test_provider_configuration_accepts_conversation_model_on_v2(monkeypatch):
     monkeypatch.setattr(llm.settings, "sarvam_api_key", "test-key")
     monkeypatch.setattr(llm.settings, "sarvam_base_url", "https://api.sarvam.ai/v2")
     monkeypatch.setattr(llm.settings, "sarvam_model", "sarvam-105b-conversations")
@@ -186,8 +186,7 @@ def test_provider_configuration_rejects_conversation_model_on_v2(monkeypatch):
     monkeypatch.setattr(llm.settings, "sarvam_evaluation_model", None)
     monkeypatch.setattr(llm.settings, "sarvam_report_model", None)
 
-    with pytest.raises(LLMConfigurationError, match="requires SARVAM_BASE_URL.*v1"):
-        llm.validate_provider_configuration()
+    llm.validate_provider_configuration()
 
 
 def test_provider_registry_initializes_one_client_under_concurrency(monkeypatch):

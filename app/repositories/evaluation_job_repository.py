@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session, aliased
@@ -49,7 +50,9 @@ class ClaimedEvaluationJob:
 
 
 class EvaluationJobRepository:
-    def claim_next(self, db: Session) -> ClaimedEvaluationJob | None:
+    def claim_next(
+        self, db: Session, project_failure: Callable[[Session, EvaluationJob], None],
+    ) -> ClaimedEvaluationJob | None:
         """Claim one eligible job using SKIP LOCKED; safe across worker processes."""
         now = datetime.now(timezone.utc)
         stale_before = now - timedelta(seconds=settings.evaluation_job_lease_seconds)
@@ -61,19 +64,25 @@ class EvaluationJobRepository:
                     EvaluationJob.locked_at.is_not(None),
                     EvaluationJob.locked_at < stale_before,
                 )
+                .order_by(EvaluationJob.locked_at, EvaluationJob.id)
+                .limit(25)
+                .with_for_update(skip_locked=True)
                 .all()
             )
             for stale in stale_jobs:
                 if stale.attempts >= stale.max_attempts:
                     stale.status = FAILED
                     stale.completed_at = now
+                    stale.locked_at = None
                     stale.last_error = "Worker lease expired after the maximum number of attempts."
+                    project_failure(db, stale)
                 else:
                     stale.status = PENDING
                     stale.available_at = now
                     stale.locked_at = None
                     stale.last_error = "Worker lease expired; job returned to the queue."
 
+            db.flush()
             answer_job = aliased(EvaluationJob)
             pending_answers_exist = exists(
                 select(1).where(
@@ -99,8 +108,7 @@ class EvaluationJobRepository:
             job.status = PROCESSING
             job.attempts += 1
             job.locked_at = now
-            db.commit()
-            return ClaimedEvaluationJob(
+            claim = ClaimedEvaluationJob(
                 id=job.id,
                 interview_session_id=job.interview_session_id,
                 conversation_turn_id=job.conversation_turn_id,
@@ -108,22 +116,36 @@ class EvaluationJobRepository:
                 attempts=job.attempts,
                 max_attempts=job.max_attempts,
             )
+            db.commit()
+            return claim
         except Exception:
             db.rollback()
             raise
 
-    def mark_completed(self, db: Session, job_id: uuid.UUID) -> None:
-        job = db.get(EvaluationJob, job_id)
-        if job is None:
-            return
+    @staticmethod
+    def lock_claim(db: Session, claim: ClaimedEvaluationJob) -> EvaluationJob | None:
+        # Attempts are monotonically incremented on claim and fence stale workers.
+        return db.scalar(select(EvaluationJob).where(
+            EvaluationJob.id == claim.id,
+            EvaluationJob.status == PROCESSING,
+            EvaluationJob.attempts == claim.attempts,
+            EvaluationJob.locked_at >= datetime.now(timezone.utc) - timedelta(
+                seconds=settings.evaluation_job_lease_seconds,
+            ),
+        ).with_for_update().execution_options(populate_existing=True))
+
+    @staticmethod
+    def mark_completed(job: EvaluationJob) -> None:
         job.status = COMPLETED
         job.completed_at = datetime.now(timezone.utc)
         job.locked_at = None
         job.last_error = None
-        db.commit()
 
-    def retry_or_fail(self, db: Session, job_id: uuid.UUID, error: Exception) -> None:
-        job = db.get(EvaluationJob, job_id)
+    def retry_or_fail(
+        self, db: Session, claim: ClaimedEvaluationJob, error: Exception,
+        project_failure: Callable[[Session, EvaluationJob], None],
+    ) -> None:
+        job = self.lock_claim(db, claim)
         if job is None:
             return
         now = datetime.now(timezone.utc)
@@ -140,6 +162,7 @@ class EvaluationJobRepository:
             # up to three times. A changed token budget is required to recover.
             job.status = FAILED
             job.completed_at = now
+            project_failure(db, job)
         db.commit()
 
 

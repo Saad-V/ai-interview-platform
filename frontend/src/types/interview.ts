@@ -62,6 +62,10 @@ export interface JobDescriptionResponse {
 }
 
 export interface QuestionResponse {
+  question_id: string;
+  runtime_version: number;
+  deadline_at: string | null;
+  managed_speech: boolean;
   turn_number: number;
   section_title: string;
   question: string;
@@ -73,7 +77,36 @@ export interface QuestionResponse {
   interviewer_message: string;
 }
 
+export interface VoiceMetrics {
+  first_partial_ms?: number;
+  first_final_ms?: number;
+  first_audible_ms?: number;
+  turn_to_audio_ms?: number;
+}
+
+export interface AnswerSubmissionRequest {
+  answer: string;
+  question_id: string;
+  submission_id: string;
+  runtime_version: number;
+  input_mode: 'typed' | 'browser' | 'sarvam';
+  voice_metrics?: VoiceMetrics;
+}
+
 export interface InterviewReport {
+  findings?: {
+    turn_id: string;
+    turn_number: number;
+    question: string;
+    criterion_id: string;
+    criterion: string;
+    kind: 'strength' | 'practice';
+    awarded_score: number;
+    maximum_score: number;
+    spans: { start: number; end: number; quote: string }[];
+    practice: string;
+  }[];
+  evidence_coverage?: { verified: number; total: number } | null;
   overall_score: number | null;
   technical_score: number | null;
   communication_score: number | null;
@@ -90,7 +123,7 @@ export interface InterviewReport {
   evaluated_answer_count?: number | null;
   failed_answer_count?: number | null;
   unverified_evidence_count?: number | null;
-  narrative_source?: 'MODEL' | 'DETERMINISTIC_FALLBACK';
+  narrative_source?: 'MODEL' | 'DETERMINISTIC_FALLBACK' | 'VERIFIED_RUBRIC';
 }
 
 export interface InterviewSessionHistoryItem {
@@ -141,7 +174,7 @@ export interface AnswerEvaluation {
     criterion: string;
     description: string;
     maximum_score: number;
-    awarded_score: number;
+    awarded_score: number | null;
     evidence: string;
     evidence_verified?: boolean;
   }[];

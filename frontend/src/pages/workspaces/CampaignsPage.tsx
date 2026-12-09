@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import api from '../../services/api';
 import { buttonClass, fieldClass, useWorkspaceContext, type Workspace } from '../../services/workspace';
 import { ActionError } from './WorkspaceLayout';
+import CampaignOutcomes from './CampaignOutcomes';
 
 type Campaign = {
   id: string; name: string; company: string; role: string; criteria: string; difficulty: string;
@@ -101,6 +102,7 @@ function Campaigns({ organization, userId }: { organization: Workspace; userId: 
           <button className="text-link" disabled={action.isPending} onClick={() => action.mutate({path: `/campaigns/${selected.id}/duplicate`})}>Duplicate</button>
         </>}
       </div>
+      {canManage && <CampaignOutcomes endpoint={`${endpoint}/campaigns/${selected.id}/outcomes`} userId={userId} studentLabel={studentLabel} />}
       {canManage && <form className="card grid gap-4 p-5 sm:grid-cols-2" onSubmit={(event) => {
         event.preventDefault();
         const data = Object.fromEntries(new FormData(event.currentTarget));

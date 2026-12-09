@@ -131,7 +131,7 @@ def test_controller_context_is_bounded_and_includes_live_state():
 
 def test_begin_interview_persists_runtime_and_is_idempotent(monkeypatch, blueprint):
     session_id = uuid.uuid4()
-    session = SimpleNamespace(status=InterviewStatus.READY, runtime_state_json=None)
+    session = SimpleNamespace(status=InterviewStatus.READY, runtime_state_json=None, planned_duration_minutes=30)
     captured = {}
     monkeypatch.setattr(interview_service.interview_repository, "get_by_id", lambda **_kwargs: session)
     monkeypatch.setattr(
@@ -332,6 +332,7 @@ def test_begin_interview_recovers_legacy_in_progress_session(monkeypatch, bluepr
     session = SimpleNamespace(
         status=InterviewStatus.IN_PROGRESS,
         runtime_state_json=None,
+        planned_duration_minutes=30,
     )
     captured = {}
     previous_turns = [

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 from app.core.enums import InterviewStatus
 from app.models.campaign import CampaignAttempt, Invitation, ResumeVersion
-from app.models.commerce import AttemptBilling, CreditEntry, ProviderUsage
+from app.models.commerce import AttemptBilling, CreditEntry, Invoice, ProviderUsage
 from app.models.integrations import EmailDelivery, GoogleConnection
 from app.models.interview_session import InterviewSession
 from app.models.report import Report
@@ -99,7 +99,7 @@ def make_campaign(request, ids, a, engine, *, student="student_a"):
     return base, token
 
 
-def test_paid_credits_invites_versions_and_refund(commerce):
+def test_paid_credits_invites_versions_and_refund(commerce, monkeypatch):
     request, ids, a, b, engine = commerce
     configure_policy(request, a, mode="credits")
     offer = request("POST", "/platform/billing/offers", "platform", json={
@@ -155,9 +155,40 @@ def test_paid_credits_invites_versions_and_refund(commerce):
         db.commit()
         assert [entry.kind for entry in db.scalars(select(CreditEntry))].count("settle") == 1
 
+    summary_path = f"/platform/billing/organizations/{a}/summary"
+    summary = request("GET", summary_path, "platform").json()
+    assert summary["subscription_allocated_paise"] == 5000
+    assert summary["estimated_margin_nanorupees"] is None
+    overhead_path = summary_path + f"/{summary['period']}/overhead"
+    assert request("PUT", overhead_path, "owner_a", json={"overhead_paise": 100}).status_code == 403
+    assert request("PUT", overhead_path, "platform", json={"overhead_paise": 100}).status_code == 200
+    incomplete = request("GET", summary_path, "platform").json()
+    assert incomplete["attempts_without_receipts"] == 1 and incomplete["estimated_margin_nanorupees"] is None
+    with Session(engine) as db:
+        db.add(ProviderUsage(
+            organization_id=uuid.UUID(a), session_id=session_id, provider="sarvam", model="fixture",
+            operation="evaluation", outcome="response", quantities={"input_tokens": 1500},
+            rate_snapshot={}, cost_nanorupees=1_000_000_000,
+        ))
+        db.commit()
+    assert request("GET", summary_path, "platform").json()["estimated_margin_nanorupees"] == 48_000_000_000
+
     assert request("POST", base + f"/invitations/{invitation['id']}", "owner_a", json={"operation": "reminder"}).status_code == 200
     assert request("POST", "/student/invitations/open", "student_a", json={"token": token}).status_code == 404
     refund = {"id": "refund_fixture", "payment_id": payment["id"], "amount": 10000, "currency": "INR", "status": "processed"}
+    class RefundedOrder:
+        def payments(self, checkout):
+            return [{**payment, "status": "refunded", "amount_refunded": 10000}]
+
+        def refunds(self, payment_id):
+            assert payment_id == payment["id"]
+            return [refund]
+
+    monkeypatch.setattr("app.api.v1.billing.RazorpayGateway", RefundedOrder)
+    reconciliation = f"/platform/billing/checkouts/{checkout['id']}/reconcile"
+    assert request("POST", reconciliation, "owner_a").status_code == 403
+    assert request("POST", reconciliation, "platform").json()["status"] == "refunded"
+    assert request("POST", reconciliation, "platform").json()["refunded_paise"] == 10000
     assert signed_event(request, "refund.processed", refund).status_code == 200
     assert signed_event(request, "refund.processed", refund).status_code == 200
     assert request("GET", f"/organizations/{a}/billing", "owner_a").json()["credits_available"] == 0
@@ -207,6 +238,11 @@ def test_payg_usage_limit_and_invoice_exports(commerce, monkeypatch, tmp_path):
     assert close.status_code == 201, close.text
     invoice = close.json()
     assert invoice["amount_paise"] == 130
+    assert request("POST", f"/platform/billing/organizations/{a}/invoices/{period}", "platform").json() == invoice
+    with Session(engine) as db:
+        snapshot = db.get(Invoice, uuid.UUID(invoice["id"])).snapshot
+        assert snapshot["provider_units"] == {"input_tokens": 5000, "cached_input_tokens": 1000, "output_tokens": 4000}
+        assert snapshot["billable_interviews"] == 1
     path = f"/organizations/{a}/billing/invoices/{invoice['id']}"
     assert request("GET", path + "/csv", "owner_b").status_code == 404
     assert "1.30" in request("GET", path + "/csv", "owner_a").text

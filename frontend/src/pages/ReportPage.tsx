@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RotateCcw } from 'lucide-react';
 import { useInterview, useInterviewDispatch } from '../hooks/useInterview';
+import ReportEvidence from '../components/ReportEvidence';
 import { interviewService } from '../services/interviewService';
 
 export default function ReportPage() {
@@ -9,44 +10,43 @@ export default function ReportPage() {
   const { report, sessionId } = useInterview();
   const dispatch = useInterviewDispatch();
   const [refreshError, setRefreshError] = useState<string | null>(null);
-
+  const [refreshCycle, setRefreshCycle] = useState(0);
+  const reportPending = ['PENDING', 'PROCESSING'].includes(report?.report_status ?? 'COMPLETED');
 
   useEffect(() => {
-    if (!sessionId || !report || !['PENDING', 'PROCESSING'].includes(report.report_status ?? 'COMPLETED')) {
-      return undefined;
-    }
-
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!sessionId || !reportPending) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let attempts = 0;
 
     const pollReport = async () => {
+      attempts += 1;
       try {
-        const detail = await interviewService.getSessionDetail(sessionId);
-        if (!active) return;
-        if (detail.report) {
-          dispatch({ type: 'SET_REPORT', payload: detail.report });
-          if (['PENDING', 'PROCESSING'].includes(detail.report.report_status ?? 'COMPLETED')) {
-            timer = setTimeout(pollReport, 2000);
-          } else {
-            setRefreshError(null);
-          }
-        } else {
-          timer = setTimeout(pollReport, 2000);
+        const result = await interviewService.getReport(sessionId, controller.signal);
+        if (controller.signal.aborted) return;
+        setRefreshError(null);
+        if (result) {
+          dispatch({ type: 'SET_REPORT', payload: result });
+          if (!['PENDING', 'PROCESSING'].includes(result.report_status ?? 'COMPLETED')) return;
         }
       } catch {
-        if (active) {
-          setRefreshError('Unable to refresh the report status. Retrying…');
-          timer = setTimeout(pollReport, 4000);
-        }
+        if (controller.signal.aborted) return;
+        setRefreshError('Unable to refresh the report status.');
       }
+
+      if (attempts >= 10) {
+        setRefreshError('Automatic refresh paused. Check again here or return through interview history.');
+        return;
+      }
+      timer = setTimeout(pollReport, Math.min(15000, 1000 * (2 ** attempts)));
     };
 
-    timer = setTimeout(pollReport, 1200);
+    timer = setTimeout(pollReport, refreshCycle === 0 ? 1500 : 0);
     return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
-  }, [sessionId, report?.report_status, dispatch]);
+  }, [sessionId, reportPending, refreshCycle, dispatch]);
 
   const handleNewInterview = () => {
     dispatch({ type: 'RESET' });
@@ -66,7 +66,6 @@ export default function ReportPage() {
     );
   }
 
-  const reportPending = ['PENDING', 'PROCESSING'].includes(report.report_status ?? 'COMPLETED');
   const reportFailed = report.report_status === 'FAILED';
   const hasScores = report.overall_score !== null && report.overall_score !== undefined;
   const scores = [
@@ -88,12 +87,13 @@ export default function ReportPage() {
         <section className="border-b border-border py-5" aria-live="polite">
           <p className="text-sm text-text-secondary">Your interview is complete. We’re evaluating your answers and preparing strengths, improvement areas, and the final summary.</p>
           <p className="mt-2 text-xs text-text-muted">This page will update automatically.</p>
+          <button className="text-link mt-2 text-sm" type="button" onClick={() => setRefreshCycle((cycle) => cycle + 1)}>Check report status</button>
           {refreshError && <p className="mt-2 text-xs text-text-muted">{refreshError}</p>}
         </section>
       )}
       {reportFailed && (
         <section className="border-b border-border py-5" role="alert">
-          <p className="text-sm text-text-secondary">The report could not be generated. Your interview transcript is still saved and available in session history.</p>
+          <p className="text-sm text-text-secondary">Report processing stopped. Any verified findings are shown below, and the transcript is available in session history.</p>
         </section>
       )}
 
@@ -135,13 +135,14 @@ export default function ReportPage() {
             {reportPending
               ? 'Answer-level scoring is running in the background. Your overall, technical, and communication scores will appear when evaluation is complete.'
               : report.evaluation_status === 'PARTIAL'
-                ? 'The qualitative report is available, but some answers could not be evaluated. Numeric scores are withheld to avoid presenting an incomplete result as a full score.'
+                ? 'The available feedback covers the judgments supported by the transcript.'
                 : 'This report combines answer-level rubric evaluations with an evidence-grounded qualitative assessment.'}
           </p>
         </section>
       )}
 
-      <section className="grid gap-10 border-b border-border py-9 sm:grid-cols-2">
+      <ReportEvidence report={report} />
+      {!report.evidence_coverage && <section className="grid gap-10 border-b border-border py-9 sm:grid-cols-2">
         <div>
           <p className="eyebrow text-text-muted">Strengths</p>
           <ul className="mt-4 space-y-3">
@@ -168,7 +169,7 @@ export default function ReportPage() {
             <p className="mt-4 text-sm text-text-muted">Identifying areas to improve…</p>
           )}
         </div>
-      </section>
+      </section>}
 
       <section className="py-9">
         <p className="eyebrow text-text-muted">Summary</p>
@@ -182,7 +183,7 @@ export default function ReportPage() {
                 : 'Qualitative report based on the interview transcript.'}
           </p>
         )}
-        {(report.unverified_evidence_count ?? 0) > 0 && !reportPending && (
+        {(report.unverified_evidence_count ?? 0) > 0 && !reportPending && !report.evidence_coverage && (
           <p className="mt-3 text-xs text-text-muted">
             {report.unverified_evidence_count} supporting quote reference(s) could not be verified against the transcript and were omitted. Scores are based on the answer evaluations, not on those quotes.
           </p>

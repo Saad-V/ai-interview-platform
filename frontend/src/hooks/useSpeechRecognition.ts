@@ -1,165 +1,83 @@
-import { useState, useRef, useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
-interface SpeechRecognitionResult {
-  transcript: string;
-  isListening: boolean;
-  audioLevel: number;
-  startListening: () => void;
-  stopListening: () => void;
-  resetTranscript: () => void;
+interface BrowserResult extends ArrayLike<{ transcript: string }> {
+  isFinal: boolean;
+}
+interface BrowserRecognition {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: { results: ArrayLike<BrowserResult> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
 }
 
-export function useSpeechRecognition(): SpeechRecognitionResult {
-  const [transcript, setTranscript] = useState("");
-  const [isListening, setIsListening] = useState(false);
-  const [audioLevel, setAudioLevel] = useState(0);
+type VoiceWindow = Window & {
+  SpeechRecognition?: new () => BrowserRecognition;
+  webkitSpeechRecognition?: new () => BrowserRecognition;
+};
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const recognitionRef = useRef<any>(null);
-  
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const animationFrameRef = useRef<number>(0);
+export function useSpeechRecognition() {
+  const active = useRef<BrowserRecognition | null>(null);
 
-  const startListening = useCallback(async () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const SpeechRecognitionAPI =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognitionAPI) {
-      console.error("Speech Recognition is not supported in this browser.");
-      return;
+  const stopListening = useCallback((abort = false) => {
+    const recognition = active.current;
+    if (recognition) {
+      active.current = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      if (abort) recognition.abort();
+      else recognition.stop();
     }
+  }, []);
 
-    // Stop any existing session
-    if (recognitionRef.current) {
-      recognitionRef.current.abort();
-    }
-
-    const recognition = new SpeechRecognitionAPI();
+  const startListening = useCallback((
+    language: string,
+    onTranscript: (final: string, interim: string) => void,
+    onError: (message: string) => void,
+    onEnd: () => void,
+  ) => {
+    const voiceWindow = window as VoiceWindow;
+    const Recognition = voiceWindow.SpeechRecognition ?? voiceWindow.webkitSpeechRecognition;
+    if (!Recognition) throw new Error("Browser speech recognition is unavailable. You can type your answer.");
+    stopListening(true);
+    const recognition = new Recognition();
+    recognition.lang = language;
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "en-US";
-
-    recognition.onstart = () => {
-      setIsListening(true);
-    };
-
-    recognition.onresult = (event: any) => {
-      // Accumulate all final results into a single transcript
-      let accumulated = "";
-      for (let i = 0; i < event.results.length; i++) {
-        accumulated += event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-           accumulated += " ";
-        }
+    recognition.onresult = ({ results }) => {
+      const final: string[] = [];
+      const partial: string[] = [];
+      for (const result of Array.from(results)) {
+        (result.isFinal ? final : partial).push(result[0].transcript);
       }
-      if (accumulated.trim()) {
-        setTranscript(accumulated.trim());
-      }
+      onTranscript(final.join(" "), partial.join(" "));
     };
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    recognition.onerror = (event: any) => {
-      console.error("Speech recognition error:", event.error);
-      setIsListening(false);
+    recognition.onerror = ({ error }) => {
+      if (error === "aborted") return;
+      onError(error === "not-allowed"
+        ? "Microphone permission was denied. You can type your answer."
+        : "Browser transcription stopped. You can reconnect or type your answer.");
     };
-
     recognition.onend = () => {
-      setIsListening(false);
-      // Clean up audio level stuff
-      if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
-      if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
-      if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-        audioContextRef.current.close();
+      if (active.current === recognition) {
+        active.current = null;
+        onEnd();
       }
-      setAudioLevel(0);
     };
-
-    // Start AudioContext for volume level tracking first to prevent mic access conflict
+    active.current = recognition;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      
-      const AudioContextAPI = window.AudioContext || (window as any).webkitAudioContext;
-      const audioContext = new AudioContextAPI();
-      audioContextRef.current = audioContext;
-      
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 256;
-      analyserRef.current = analyser;
-
-      const microphone = audioContext.createMediaStreamSource(stream);
-      microphone.connect(analyser);
-
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      
-      const updateLevel = () => {
-        if (!analyserRef.current) return;
-        analyserRef.current.getByteFrequencyData(dataArray);
-        
-        let sum = 0;
-        for (let i = 0; i < dataArray.length; i++) {
-          sum += dataArray[i];
-        }
-        const average = sum / dataArray.length;
-        // Normalize rough average to 0-1 scale. Max average is typically much less than 255
-        const normalized = Math.min(1, average / 60); 
-        setAudioLevel(normalized);
-        
-        animationFrameRef.current = requestAnimationFrame(updateLevel);
-      };
-      
-      updateLevel();
-
-      // Now start the speech recognition
-      recognitionRef.current = recognition;
       recognition.start();
+    } catch (error) {
+      stopListening(true);
+      throw error;
+    }
+  }, [stopListening]);
 
-    } catch (err) {
-      console.error("Error accessing microphone:", err);
-      // Even if visualizer fails, try to start recognition
-      recognitionRef.current = recognition;
-      try {
-          recognition.start();
-      } catch (e) {
-          console.error("Failed to start recognition:", e);
-      }
-    }
-  }, []);
-
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      recognitionRef.current = null;
-    }
-    
-    if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
-      streamRef.current = null;
-    }
-    if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-      audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
-    setAudioLevel(0);
-    setIsListening(false);
-  }, []);
-
-  const resetTranscript = useCallback(() => {
-    setTranscript("");
-  }, []);
-
-  return {
-    transcript,
-    isListening,
-    audioLevel,
-    startListening,
-    stopListening,
-    resetTranscript,
-  };
+  useEffect(() => () => stopListening(true), [stopListening]);
+  return { startListening, stopListening };
 }

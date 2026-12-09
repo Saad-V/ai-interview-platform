@@ -1,6 +1,7 @@
 import uuid
 
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import load_only
 
 from app.models.conversation_turn import ConversationTurn
 from app.schemas.conversation_turn import ConversationTurnCreate
@@ -36,17 +37,16 @@ class ConversationTurnRepository:
     self,
     db: Session,
     interview_session_id: uuid.UUID,
+    recent_limit: int | None = None,
     ) -> list[ConversationTurn]:
-        return (
-            db.query(ConversationTurn)
-            .filter(
-                ConversationTurn.interview_session_id == interview_session_id
-            )
-            .order_by(
-                ConversationTurn.turn_number.asc()
-            )
-            .all()
+        query = db.query(ConversationTurn).filter(
+            ConversationTurn.interview_session_id == interview_session_id
         )
+        if recent_limit is not None:
+            return list(reversed(query.options(
+                load_only(ConversationTurn.exchange_json),
+            ).order_by(ConversationTurn.turn_number.desc()).limit(recent_limit).all()))
+        return query.order_by(ConversationTurn.turn_number.asc()).all()
     
     
     def get_last_turn(

@@ -138,16 +138,6 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        interview_service.candidate_profile_repository,
-        "get_by_session_id",
-        lambda db, interview_session_id: None,
-    )
-    monkeypatch.setattr(
-        interview_service.job_profile_repository,
-        "get_by_session_id",
-        lambda db, interview_session_id: None,
-    )
-    monkeypatch.setattr(
         interview_service.interview_blueprint_repository,
         "get_by_session_id",
         lambda db, interview_session_id: None,
@@ -186,30 +176,14 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
 
     captured = {}
 
-    monkeypatch.setattr(
-        interview_service.candidate_profile_repository,
-        "create_or_update",
-        lambda db, candidate_profile: object(),
-    )
-    monkeypatch.setattr(
-        interview_service.job_profile_repository,
-        "create_or_update",
-        lambda db, job_profile: object(),
-    )
+    def complete_preparation(**kwargs):
+        captured.update(kwargs)
+        return True
 
-    def fake_blueprint_create(db, blueprint):
-        captured["blueprint"] = blueprint
-        return object()
-
-    monkeypatch.setattr(
-        interview_service.interview_blueprint_repository,
-        "create_or_update",
-        fake_blueprint_create,
-    )
     monkeypatch.setattr(
         interview_service.interview_repository,
-        "update_status",
-        lambda db, interview_session_id, new_status: None,
+        "complete_preparation",
+        complete_preparation,
     )
 
     result = interview_service.start_interview(db=object(), interview_session_id=session_id)
@@ -270,24 +244,9 @@ def test_start_interview_generates_candidate_and_job_profiles_concurrently(monke
         lambda **_kwargs: SimpleNamespace(model_dump=lambda: {"sections": []}),
     )
     monkeypatch.setattr(
-        interview_service.candidate_profile_repository,
-        "create_or_update",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        interview_service.job_profile_repository,
-        "create_or_update",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        interview_service.interview_blueprint_repository,
-        "create_or_update",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
         interview_service.interview_repository,
-        "update_status",
-        lambda **_kwargs: None,
+        "complete_preparation",
+        lambda **_kwargs: True,
     )
 
     result = interview_service.start_interview(object(), session_id)
@@ -398,7 +357,7 @@ def test_start_interview_returns_503_when_ai_service_is_unavailable(monkeypatch)
         "generate_job_profile",
         lambda text: SimpleNamespace(model_dump=lambda: {"job": "profile"}),
     )
-    monkeypatch.setattr(interview_service.interview_repository, "update_status", lambda **kwargs: None)
+    monkeypatch.setattr(interview_service.interview_repository, "release_preparation", lambda *_args: None)
 
     try:
         interview_service.start_interview(db=object(), interview_session_id=session_id)
@@ -723,6 +682,8 @@ def test_submit_answer_response_normalizes_final_report_scores():
 
     assert response.report is not None
     assert response.report.model_dump() == {
+        "findings": [],
+        "evidence_coverage": None,
         "overall_score": 84.0,
         "technical_score": 82.0,
         "communication_score": 86.0,

@@ -2,6 +2,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.ai.llm import close_provider, validate_provider_configuration
 from app.ai.providers.errors import LLMProviderError
@@ -16,6 +18,11 @@ from app.api.v1.documents import router as document_router
 from app.api.v1.campaigns import router as campaign_router
 from app.api.v1.billing import router as billing_router
 from app.api.v1.integrations import router as integrations_router
+from app.api.v1.interview_voice import router as voice_router
+from app.api.v1.outcomes import router as outcomes_router
+from app.api.v1.operations import router as operations_router
+from app.db.session import session_local
+from app.models.report import Report
 
 from fastapi.middleware.cors import CORSMiddleware
 import logging
@@ -59,13 +66,29 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "X-Audio-Sample-Rate"],
 )
 
 
 @app.get("/")
 def root():
-    return {"message": "Hello World"}
+    return {"service": "AiiN API"}
+
+
+@app.get("/health/live")
+def liveness():
+    return {"status": "live"}
+
+
+@app.get("/health/ready")
+def readiness():
+    try:
+        with session_local() as db:
+            db.execute(select(Report.organization_released_at).limit(0))
+    except SQLAlchemyError:
+        logger.warning("Database or report schema is unavailable.")
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
+    return {"status": "ready"}
 
 
 app.include_router(
@@ -92,3 +115,6 @@ app.include_router(document_router, prefix="/api/v1")
 app.include_router(campaign_router, prefix="/api/v1")
 app.include_router(billing_router, prefix="/api/v1")
 app.include_router(integrations_router, prefix="/api/v1")
+app.include_router(voice_router, prefix="/api/v1")
+app.include_router(outcomes_router, prefix="/api/v1")
+app.include_router(operations_router, prefix="/api/v1")

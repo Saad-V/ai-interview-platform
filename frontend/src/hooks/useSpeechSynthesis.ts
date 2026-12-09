@@ -1,7 +1,10 @@
 import { useState, useCallback } from "react";
 
 interface SpeechOptions {
+  onStart?: () => void;
   onEnd?: () => void;
+  onError?: () => void;
+  language?: string;
 }
 
 export function useSpeechSynthesis() {
@@ -9,7 +12,7 @@ export function useSpeechSynthesis() {
 
   const speak = useCallback((text: string, options?: SpeechOptions) => {
     if (!("speechSynthesis" in window)) {
-      console.error("Speech Synthesis not supported.");
+      options?.onError?.();
       options?.onEnd?.();
       return;
     }
@@ -17,12 +20,16 @@ export function useSpeechSynthesis() {
     window.speechSynthesis.cancel();
 
     const utterance = new SpeechSynthesisUtterance(text);
+    if (options?.language) utterance.lang = options.language;
 
     utterance.rate = 1;
     utterance.pitch = 1;
     utterance.volume = 1;
 
-    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onstart = () => {
+      setIsSpeaking(true);
+      options?.onStart?.();
+    };
 
     utterance.onend = () => {
       setIsSpeaking(false);
@@ -31,6 +38,7 @@ export function useSpeechSynthesis() {
 
     utterance.onerror = () => {
       setIsSpeaking(false);
+      options?.onError?.();
       options?.onEnd?.();
     };
 
@@ -38,7 +46,7 @@ export function useSpeechSynthesis() {
   }, []);
 
   const stop = useCallback(() => {
-    window.speechSynthesis.cancel();
+    window.speechSynthesis?.cancel();
     setIsSpeaking(false);
   }, []);
 

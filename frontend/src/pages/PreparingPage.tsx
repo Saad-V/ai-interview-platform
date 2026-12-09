@@ -1,11 +1,12 @@
 import { useEffect, useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { AlertCircle, ArrowRight } from 'lucide-react';
 import StepProgress from '../components/StepProgress';
 import { useInterview } from '../hooks/useInterview';
 import { interviewService } from '../services/interviewService';
-import { AxiosError } from 'axios';
+import { InterviewStatus } from '../types/interview';
+import { errorMessage } from '../services/workspace';
 
 const PREPARATION_STEPS = [
   { label: 'Parsing Resume', description: 'Extracting key information...' },
@@ -20,7 +21,9 @@ const STEP_INTERVAL_MS = 20_000;
 
 export default function PreparingPage() {
   const navigate = useNavigate();
-  const { sessionId } = useInterview();
+  const { sessionId: contextId } = useInterview();
+  const { sessionId: routeId } = useParams();
+  const sessionId = routeId ?? contextId;
   const [hasStarted, setHasStarted] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -61,19 +64,23 @@ export default function PreparingPage() {
       // Let the user see the completed state
       await new Promise((resolve) => setTimeout(resolve, 1000));
 
-      navigate("/interview");
+      navigate(`/interview/${sessionId}`, {replace: true});
     } catch (err) {
-      if (err instanceof AxiosError) {
-        if (err.response?.status === 400) {
-          setError("Interview preparation already started.");
-        } else if (err.response?.status === 500) {
-          setError("Something went wrong while preparing the interview.");
-        } else {
-          setError("Preparation failed. Please try again.");
+      try {
+        const session = await interviewService.getSessionDetail(sessionId);
+        if (session.status === InterviewStatus.READY || session.status === InterviewStatus.IN_PROGRESS) {
+          navigate(`/interview/${sessionId}`, {replace: true});
+          return;
         }
-      } else {
-        setError("Preparation failed. Please try again.");
+        if (session.status === InterviewStatus.COMPLETED) {
+          navigate(`/sessions/${sessionId}`, {replace: true});
+          return;
+        }
+      } catch {
+        // Preserve the original preparation error.
       }
+      setHasStarted(false);
+      setError(errorMessage(err));
     }
   };
 
@@ -91,10 +98,10 @@ export default function PreparingPage() {
           <h2 className="text-xl font-bold mb-2">Preparation Failed</h2>
           <p className="text-text-secondary text-sm mb-6">{error}</p>
           <button
-            onClick={() => navigate('/setup')}
+            onClick={handleStart}
             className="px-6 py-3 btn-gradient rounded-xl transition-colors"
           >
-            Go Back
+            Retry preparation
           </button>
         </motion.div>
       </div>

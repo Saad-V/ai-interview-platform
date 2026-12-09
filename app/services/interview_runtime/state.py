@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.schemas.interview_runtime_schema import QuestionResponse
+from app.core.config import settings
 
 RUNTIME_STATE_VERSION = 1
 
@@ -35,7 +36,7 @@ def create_initial_runtime_state(question_bank: list[dict[str, Any]]) -> dict[st
     }
 
 
-def question_response(state: dict[str, Any], *, action: str) -> QuestionResponse:
+def question_response(state: dict[str, Any], *, action: str, duration_minutes: int | None = None) -> QuestionResponse:
     current = state["current_question"]
     return QuestionResponse(
         turn_number=state["turn_number"],
@@ -47,11 +48,17 @@ def question_response(state: dict[str, Any], *, action: str) -> QuestionResponse
         total_main_questions=state["total_main_questions"],
         action=action,
         interviewer_message=current.get("interviewer_message", ""),
+        question_id=current["question_id"],
+        runtime_version=state["version"],
+        deadline_at=started_at(state) + timedelta(minutes=duration_minutes) if duration_minutes is not None else None,
+        managed_speech=settings.sarvam_speech_enabled,
     )
 
 
+def started_at(state: dict[str, Any]) -> datetime:
+    value = datetime.fromisoformat(state["started_at"])
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
 def elapsed_seconds(state: dict[str, Any]) -> int:
-    started_at = datetime.fromisoformat(state["started_at"])
-    if started_at.tzinfo is None:
-        started_at = started_at.replace(tzinfo=timezone.utc)
-    return max(0, int((datetime.now(timezone.utc) - started_at).total_seconds()))
+    return max(0, int((datetime.now(timezone.utc) - started_at(state)).total_seconds()))

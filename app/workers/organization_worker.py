@@ -6,7 +6,8 @@ from datetime import timedelta
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy.orm import aliased
 
 from app.api.v1.integrations import public_url
 from app.core.config import settings
@@ -259,12 +260,17 @@ def reconcile_due_billing():
     for org_id in org_ids:
         with session_local.begin() as db:
             reconcile_organization(db, org_id)
+    blocker = aliased(AttemptBilling)
     with session_local() as db:
         eligible = db.execute(select(AttemptBilling.organization_id, AttemptBilling.period).outerjoin(
             Invoice, (Invoice.organization_id == AttemptBilling.organization_id) & (Invoice.period == AttemptBilling.period),
         ).where(
             Invoice.id.is_(None), AttemptBilling.period < current_period(), AttemptBilling.state == "settled",
-        ).distinct().limit(50)).all()
+            ~exists(select(1).where(
+                blocker.organization_id == AttemptBilling.organization_id, blocker.period == AttemptBilling.period,
+                blocker.state.in_(["reserved", "needs_review"]),
+            )),
+        ).distinct().order_by(AttemptBilling.period, AttemptBilling.organization_id).limit(50)).all()
     for org_id, period in eligible:
         try:
             with session_local.begin() as db:

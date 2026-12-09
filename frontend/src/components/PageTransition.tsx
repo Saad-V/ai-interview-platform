@@ -1,9 +1,9 @@
 import { type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useLocation } from 'react-router-dom';
+import { useLocation, type Location } from 'react-router-dom';
 
 interface PageTransitionProps {
-  children: ReactNode;
+  children: (location: Location) => ReactNode;
 }
 
 export default function PageTransition({ children }: PageTransitionProps) {
@@ -15,10 +15,10 @@ export default function PageTransition({ children }: PageTransitionProps) {
         key={location.pathname}
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -20 }}
+        exit={{ opacity: 0, y: -20, pointerEvents: 'none' }}
         transition={{ duration: 0.3, ease: 'easeInOut' }}
       >
-        {children}
+        {children(location)}
       </motion.div>
     </AnimatePresence>
   );
