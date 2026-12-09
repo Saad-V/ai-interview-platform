@@ -31,3 +31,16 @@ def test_empty_cors_origin_list_fails_early():
             database_url="sqlite+pysqlite:///:memory:",
             cors_allowed_origins=" , ",
         )
+
+
+def test_evaluation_output_budget_defaults_to_4096_tokens():
+    settings = Settings(database_url="sqlite+pysqlite:///:memory:")
+    assert settings.sarvam_evaluation_max_output_tokens == 4096
+
+
+def test_evaluation_output_budget_rejects_values_above_starter_limit():
+    with pytest.raises(ValidationError, match="sarvam_evaluation_max_output_tokens"):
+        Settings(
+            database_url="sqlite+pysqlite:///:memory:",
+            sarvam_evaluation_max_output_tokens=4097,
+        )

@@ -22,6 +22,7 @@ export type InterviewPhase = 'idle' | 'speaking' | 'listening' | 'thinking';
 // ── Request Types ──
 
 export interface InterviewSessionCreate {
+  organization_id?: string;
   planned_duration_minutes: number;
   difficulty: InterviewDifficulty;
 }
@@ -84,6 +85,12 @@ export interface InterviewReport {
   total_awarded_score?: number | null;
   total_maximum_score?: number | null;
   question_count?: number | null;
+  report_status?: 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'PARTIAL' | 'FAILED';
+  evaluation_status?: 'PENDING' | 'COMPLETE' | 'PARTIAL';
+  evaluated_answer_count?: number | null;
+  failed_answer_count?: number | null;
+  unverified_evidence_count?: number | null;
+  narrative_source?: 'MODEL' | 'DETERMINISTIC_FALLBACK';
 }
 
 export interface InterviewSessionHistoryItem {
@@ -136,6 +143,7 @@ export interface AnswerEvaluation {
     maximum_score: number;
     awarded_score: number;
     evidence: string;
+    evidence_verified?: boolean;
   }[];
   feedback: string;
   strengths: string[];

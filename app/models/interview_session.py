@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, text
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, ForeignKeyConstraint, Index, Integer, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -23,6 +23,15 @@ if TYPE_CHECKING:
 
 class InterviewSession(BaseModel):
     __tablename__ = "interview_sessions"
+    __table_args__ = (
+        CheckConstraint("organization_id IS NULL OR user_id IS NOT NULL", name="ck_interview_tenant_has_user"),
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["organization_memberships.organization_id", "organization_memberships.user_id"],
+            name="fk_interview_organization_member",
+        ),
+        Index("ix_interview_sessions_organization_user", "organization_id", "user_id"),
+    )
 
     status: Mapped[InterviewStatus] = mapped_column(
         Enum(InterviewStatus), nullable=False, default=InterviewStatus.CREATED
@@ -40,6 +49,7 @@ class InterviewSession(BaseModel):
         nullable=True,
         index=True,
     )
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
 
     user: Mapped["User | None"] = relationship(back_populates="interview_sessions")
     resume: Mapped["Resume"] = relationship(back_populates="interview_session", uselist=False, cascade="all, delete-orphan")

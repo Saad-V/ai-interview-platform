@@ -11,6 +11,11 @@ from app.api.v1.interview_sessions import router as interview_router
 from app.api.v1.resumes import router as resume_router
 from app.api.v1.job_descriptions import router as job_description_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.organizations import router as organization_router
+from app.api.v1.documents import router as document_router
+from app.api.v1.campaigns import router as campaign_router
+from app.api.v1.billing import router as billing_router
+from app.api.v1.integrations import router as integrations_router
 
 from fastapi.middleware.cors import CORSMiddleware
 import logging
@@ -54,6 +59,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -81,3 +87,8 @@ app.include_router(
     auth_router,
     prefix="/api/v1",
 )
+app.include_router(organization_router, prefix="/api/v1")
+app.include_router(document_router, prefix="/api/v1")
+app.include_router(campaign_router, prefix="/api/v1")
+app.include_router(billing_router, prefix="/api/v1")
+app.include_router(integrations_router, prefix="/api/v1")

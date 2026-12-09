@@ -50,6 +50,7 @@ class EvaluationCriterionResponse(BaseModel):
     maximum_score: int
     awarded_score: int
     evidence: str
+    evidence_verified: bool = False
 
 
 class AuditedAnswerEvaluation(BaseModel):

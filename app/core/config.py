@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from typing import Literal
 
@@ -23,7 +24,24 @@ class Settings(BaseSettings):
     # separate, larger budget so shorter profile/evaluation calls stay cheap.
     # 4096 is compatible with Sarvam's documented Starter-plan chat ceiling.
     sarvam_blueprint_max_output_tokens: int = Field(default=4096, gt=0, le=16384)
+    # A rubric evaluation returns four criterion rows plus compact feedback.
+    # Keep its budget independent from the live controller and general tasks.
+    sarvam_evaluation_max_output_tokens: int = Field(default=4096, gt=0, le=4096)
     libreoffice_path: str | None = None
+    document_storage_root: Path = Path("storage")
+    integration_encryption_key: str | None = None
+    public_app_url: str | None = None
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    google_redirect_uri: str | None = None
+    postmark_server_token: str | None = None
+    postmark_from_email: str | None = None
+    postmark_webhook_secret: str | None = None
+    postmark_invitation_subject: str = "Interview invitation"
+    postmark_reminder_subject: str = "Interview reminder"
+    razorpay_key_id: str | None = None
+    razorpay_key_secret: str | None = None
+    razorpay_webhook_secret: str | None = None
     document_conversion_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     jwt_secret_key: str | None = None
     access_token_expire_minutes: int = Field(default=15, gt=0)
@@ -33,6 +51,9 @@ class Settings(BaseSettings):
     refresh_cookie_domain: str | None = None
     cors_allowed_origins: str = "http://localhost:5173"
     deepgram_stt_key: str | None = None
+    evaluation_worker_poll_seconds: float = Field(default=1.0, gt=0, le=30)
+    evaluation_job_lease_seconds: int = Field(default=300, gt=0, le=3600)
+    evaluation_job_max_attempts: int = Field(default=3, ge=1, le=10)
 
     @property
     def parsed_cors_allowed_origins(self) -> list[str]:

@@ -40,6 +40,7 @@ def test_submit_answer_endpoint_uses_service_handler(monkeypatch):
         session_id,
         request,
         object_instance,
+        SimpleNamespace(id=session_id, user_id=uuid.uuid4(), organization_id=None),
     )
 
     assert result == {"ok": True}
@@ -632,7 +633,7 @@ def test_turn_history_accepts_legacy_answer_and_evaluation_fields(monkeypatch):
 
 
 def test_final_report_is_qualitative_and_does_not_score_each_answer(monkeypatch):
-    from app.ai.schemas import LiveInterviewDecisionSchema, InterviewReportNarrativeSchema
+    from app.ai.schemas import LiveInterviewDecisionSchema
     from app.services.interview_runtime.question_selector import flatten_question_bank
     from app.services.interview_runtime.state import create_initial_runtime_state
 
@@ -679,15 +680,6 @@ def test_final_report_is_qualitative_and_does_not_score_each_answer(monkeypatch)
         ),
     )
     monkeypatch.setattr(
-        interview_service,
-        "_generate_qualitative_report",
-        lambda **_kwargs: InterviewReportNarrativeSchema(
-            strengths=["Explained referential integrity."],
-            areas_for_improvement=["Could discuss cascading updates."],
-            summary="The candidate explained foreign keys and referential integrity.",
-        ),
-    )
-    monkeypatch.setattr(
         interview_service.runtime_repository,
         "persist_answer_transition",
         lambda **kwargs: captured.update(kwargs) or True,
@@ -702,9 +694,14 @@ def test_final_report_is_qualitative_and_does_not_score_each_answer(monkeypatch)
     assert result["interview_completed"] is True
     assert result["report"]["overall_score"] is None
     assert result["report"]["recommendation"] == ""
-    assert result["report"]["summary"].startswith("The candidate explained")
+    assert result["report"]["report_status"] == "PENDING"
+    assert result["report"]["evaluation_status"] == "PENDING"
+    assert result["report"]["strengths"] == []
+    assert result["report"]["areas_for_improvement"] == []
+    assert "being prepared" in result["report"]["summary"]
     assert captured["completed"] is True
     assert captured["report"].overall_score is None
+    assert captured["report"].report_json["report_status"] == "PENDING"
     assert captured["exchange_json"]["candidate_answer"].startswith("Foreign keys")
 
 
@@ -726,9 +723,9 @@ def test_submit_answer_response_normalizes_final_report_scores():
 
     assert response.report is not None
     assert response.report.model_dump() == {
-        "overall_score": 84,
-        "technical_score": 82,
-        "communication_score": 86,
+        "overall_score": 84.0,
+        "technical_score": 82.0,
+        "communication_score": 86.0,
         "strengths": ["Clear reasoning"],
         "areas_for_improvement": ["Add more detail"],
         "summary": "A strong interview.",
@@ -737,4 +734,9 @@ def test_submit_answer_response_normalizes_final_report_scores():
         "total_awarded_score": None,
         "total_maximum_score": None,
         "question_count": None,
+        "report_status": "COMPLETED",
+        "evaluation_status": "PENDING",
+        "evaluated_answer_count": None,
+        "failed_answer_count": None,
+        "unverified_evidence_count": None,
     }

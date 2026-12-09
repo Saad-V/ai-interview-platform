@@ -12,6 +12,8 @@ from app.core.enums import InterviewStatus
 from app.models.conversation_turn import ConversationTurn
 from app.models.interview_session import InterviewSession
 from app.models.report import Report
+from app.models.evaluation_job import EvaluationJob
+from app.core.config import settings
 from app.schemas.report import ReportCreate
 
 
@@ -117,14 +119,28 @@ class InterviewRuntimeRepository:
                 db.rollback()
                 return False
 
+            turn = ConversationTurn(
+                interview_session_id=interview_session_id,
+                turn_number=turn_number,
+                exchange_json=exchange_json,
+                evaluation_json=None,
+            )
+            db.add(turn)
+            db.flush()
+
+            # Queue answer evaluation in the same transaction as the answer.
+            # A committed answer can therefore never be lost without its job.
             db.add(
-                ConversationTurn(
+                EvaluationJob(
                     interview_session_id=interview_session_id,
-                    turn_number=turn_number,
-                    exchange_json=exchange_json,
-                    evaluation_json=None,
+                    conversation_turn_id=turn.id,
+                    job_type="ANSWER_EVALUATION",
+                    status="PENDING",
+                    idempotency_key=f"answer:{turn.id}",
+                    max_attempts=settings.evaluation_job_max_attempts,
                 )
             )
+
             if report is not None:
                 db.add(
                     Report(
@@ -132,6 +148,16 @@ class InterviewRuntimeRepository:
                         overall_score=report.overall_score,
                         report_json=report.report_json,
                         pdf_storage_path=report.pdf_storage_path,
+                    )
+                )
+                db.add(
+                    EvaluationJob(
+                        interview_session_id=interview_session_id,
+                        conversation_turn_id=None,
+                        job_type="FINAL_REPORT",
+                        status="PENDING",
+                        idempotency_key=f"report:{interview_session_id}",
+                        max_attempts=settings.evaluation_job_max_attempts,
                     )
                 )
             db.commit()

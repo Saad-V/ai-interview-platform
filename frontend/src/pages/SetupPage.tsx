@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
@@ -14,6 +14,7 @@ import { interviewService } from '../services/interviewService';
 import { resumeService } from '../services/resumeService';
 import { jobDescriptionService } from '../services/jobDescriptionService';
 import { InterviewDifficulty, InterviewStatus } from '../types/interview';
+import { errorMessage, useWorkspaceAccess } from '../services/workspace';
 
 const difficulties = [
   {
@@ -46,6 +47,10 @@ const durationTicks = [
 
 export default function SetupPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const organizationId = searchParams.get('organization');
+  const { data: workspaces } = useWorkspaceAccess();
+  const organization = workspaces?.organizations.find(({ id, role }) => id === organizationId && role === 'student');
   const dispatch = useInterviewDispatch();
 
   const [resumeFile, setResumeFile] = useState<File | null>(null);
@@ -70,6 +75,7 @@ export default function SetupPage() {
       const session = await interviewService.createSession({
         planned_duration_minutes: duration,
         difficulty,
+        organization_id: organizationId || undefined,
       });
 
       dispatch({
@@ -86,9 +92,7 @@ export default function SetupPage() {
       // Navigate to preparing
       navigate('/preparing');
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-      setError(message);
+      setError(errorMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -115,6 +119,9 @@ export default function SetupPage() {
               <h1 className="editorial mt-3 text-5xl md:text-6xl">
                 Set up your interview
               </h1>
+              {organizationId && <p className="mt-2 text-sm text-text-secondary">
+                {organization ? `Organization practice · ${organization.name}` : 'Organization practice'}
+              </p>}
               <p className="mt-3 max-w-xl text-text-secondary">
                 Add your resume and the job description. We&apos;ll shape a practice session around both.
               </p>

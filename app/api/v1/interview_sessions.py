@@ -6,6 +6,9 @@ from sqlalchemy.orm import Session
 from app.db.dependencies import get_db
 from app.api.dependencies import get_current_user, require_owned_interview_session
 from app.models.user import User
+from app.models.interview_session import InterviewSession
+from app.services.usage_meter import session_scope, track_usage
+from app.services.organization_access import require_student_workspace
 from app.schemas.interview_runtime_schema import (
     SubmitAnswerRequest,
     SubmitAnswerResponse,
@@ -45,6 +48,8 @@ def create_interview_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    if interview.organization_id is not None:
+        require_student_workspace(db, interview.organization_id, current_user.id, for_practice=True)
     return create_interview(
         db=db,
         interview=interview,
@@ -101,13 +106,14 @@ def get_interview_session_turns(
 
 @router.post(
     "/{session_id}/start",
-    dependencies=[Depends(require_owned_interview_session)],
 )
 def start_interview_session(
     session_id: uuid.UUID,
     db: Session = Depends(get_db),
+    interview: InterviewSession = Depends(require_owned_interview_session),
 ):
-    return start_interview(db = db, interview_session_id=session_id)
+    with track_usage(session_scope(db, interview, "preparation")):
+        return start_interview(db=db, interview_session_id=session_id)
 
 @router.post(
     "/{session_id}/begin",
@@ -125,15 +131,12 @@ def begin_interview(
 @router.post(
     "/{session_id}/answer",
     response_model=SubmitAnswerResponse,
-    dependencies=[Depends(require_owned_interview_session)],
 )
 def submit_answer(
     session_id: uuid.UUID,
     submit_answer_request: SubmitAnswerRequest,
     db: Session = Depends(get_db),
+    interview: InterviewSession = Depends(require_owned_interview_session),
 ):
-    return submit_answer_service(
-        db=db,
-        interview_session_id=session_id,
-        answer=submit_answer_request.answer,
-    )
+    with track_usage(session_scope(db, interview, "live_answer")):
+        return submit_answer_service(db=db, interview_session_id=session_id, answer=submit_answer_request.answer)

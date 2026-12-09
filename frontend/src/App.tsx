@@ -14,8 +14,17 @@ import InterviewPage from './pages/InterviewPage';
 import ReportPage from './pages/ReportPage';
 import SessionHistoryPage from './pages/SessionHistoryPage';
 import SessionDetailPage from './pages/SessionDetailPage';
+import WorkspaceLayout, { WorkspaceIndex } from './pages/workspaces/WorkspaceLayout';
 
 const SampleReportPage = lazy(() => import('./pages/SampleReportPage'));
+const PlatformPage = lazy(() => import('./pages/workspaces/PlatformPage'));
+const OrganizationPage = lazy(() => import('./pages/workspaces/OrganizationPage'));
+const StudentPage = lazy(() => import('./pages/workspaces/StudentPage'));
+const CampaignsPage = lazy(() => import('./pages/workspaces/CampaignsPage'));
+const ImportsPage = lazy(() => import('./pages/workspaces/ImportsPage'));
+const BillingPage = lazy(() => import('./pages/workspaces/BillingPage'));
+const PlatformBillingPage = lazy(() => import('./pages/workspaces/PlatformBillingPage'));
+const InvitationPage = lazy(() => import('./pages/InvitationPage'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -46,7 +55,18 @@ export default function App() {
                 />
                 <Route path="/login" element={<AuthPage mode="login" />} />
                 <Route path="/register" element={<AuthPage mode="register" />} />
+                <Route path="/invite" element={<Suspense fallback={<p className="px-5 pt-28" role="status">Loading invitation…</p>}><InvitationPage /></Suspense>} />
                 <Route element={<RequireAuth />}>
+                  <Route element={<Suspense fallback={<p className="px-5 pt-28" role="status">Loading workspace…</p>}><WorkspaceLayout /></Suspense>}>
+                    <Route path="/workspaces" element={<WorkspaceIndex />} />
+                    <Route path="/platform" element={<PlatformPage />} />
+                    <Route path="/platform/billing" element={<PlatformBillingPage />} />
+                    <Route path="/organization/:slug" element={<OrganizationPage />} />
+                    <Route path="/organization/:slug/campaigns" element={<CampaignsPage />} />
+                    <Route path="/organization/:slug/imports" element={<ImportsPage />} />
+                    <Route path="/organization/:slug/billing" element={<BillingPage />} />
+                    <Route path="/student/:slug?" element={<StudentPage />} />
+                  </Route>
                   <Route path="/setup" element={<SetupPage />} />
                   <Route path="/preparing" element={<PreparingPage />} />
                   <Route path="/interview" element={<InterviewPage />} />

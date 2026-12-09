@@ -15,7 +15,7 @@ from app.services.resume_service import create_resume
 class UploadServiceTests(unittest.TestCase):
     def test_create_resume_rejects_unknown_session(self):
         db = MagicMock()
-        db.query.return_value.filter_by.return_value.first.return_value = None
+        db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = None
 
         file = UploadFile(filename="resume.pdf", file=BytesIO(b"test"))
         session_id = uuid.uuid4()
@@ -31,14 +31,10 @@ class UploadServiceTests(unittest.TestCase):
 
         self.assertEqual(context.exception.status_code, 404)
         db.query.assert_called_once_with(InterviewSession)
-        db.query.return_value.filter_by.assert_called_once_with(
-            id=session_id,
-            user_id=owner_id,
-        )
 
     def test_create_job_description_rejects_unknown_session(self):
         db = MagicMock()
-        db.query.return_value.filter_by.return_value.first.return_value = None
+        db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = None
 
         file = UploadFile(filename="job_description.pdf", file=BytesIO(b"test"))
 

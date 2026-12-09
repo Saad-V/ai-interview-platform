@@ -5,6 +5,7 @@ import type {
   QuestionResponse,
   SubmitAnswerResponse,
   StartPreparationResponse,
+  InterviewSessionHistoryDetail,
 } from '../types/interview';
 
 export const interviewService = {
@@ -36,6 +37,13 @@ export const interviewService = {
           'Content-Type': 'application/json',
         },
       }
+    );
+    return response.data;
+  },
+
+  getSessionDetail: async (sessionId: string): Promise<InterviewSessionHistoryDetail> => {
+    const response = await api.get<InterviewSessionHistoryDetail>(
+      `/interview-sessions/${sessionId}`
     );
     return response.data;
   },

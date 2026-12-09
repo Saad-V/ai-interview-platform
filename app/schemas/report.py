@@ -46,6 +46,11 @@ class InterviewReportResponse(BaseModel):
         default="",
         validation_alias=AliasChoices("recommendation", "hiring_recommendation"),
     )
+    report_status: str = "COMPLETED"
+    evaluation_status: str = "PENDING"
+    evaluated_answer_count: int | None = None
+    failed_answer_count: int | None = None
+    unverified_evidence_count: int | None = None
     total_awarded_score: int | None = None
     total_maximum_score: int | None = None
     question_count: int | None = None

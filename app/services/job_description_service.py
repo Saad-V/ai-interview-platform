@@ -2,9 +2,12 @@ import uuid
 from typing import Iterable
 
 from fastapi import HTTPException, UploadFile
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.interview_session import InterviewSession
+from app.core.enums import InterviewStatus
+from app.services.organization_access import interview_visible_to
 from app.services.document_parser_service import (
     DocumentConversionUnavailableError,
     SUPPORTED_DOCUMENT_EXTENSIONS,
@@ -68,7 +71,8 @@ def create_job_description(
 
     session_exists = (
         db.query(InterviewSession)
-        .filter_by(id=interview_session_id, user_id=owner_id)
+        .filter(InterviewSession.id == interview_session_id, interview_visible_to(owner_id))
+        .with_for_update()
         .first()
     )
     if session_exists is None:
@@ -76,6 +80,9 @@ def create_job_description(
             status_code=404,
             detail="Interview session not found.",
         )
+
+    if session_exists.status != InterviewStatus.CREATED:
+        raise HTTPException(409, "Documents can only be uploaded before preparation starts.")
 
     storage_path = save_job_description_file(interview_session_id, file)
 
@@ -88,4 +95,8 @@ def create_job_description(
         raw_text=None,
     )
 
-    return repository.create(db, job_description_create)
+    try:
+        return repository.create(db, job_description_create)
+    except IntegrityError as exc:
+        storage_path.unlink(missing_ok=True)
+        raise HTTPException(409, "This session already has a job description.") from exc

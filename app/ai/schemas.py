@@ -1,7 +1,7 @@
 import uuid
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator
-from typing import Literal
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.core.enums import InterviewDifficulty
 from app.core.interview_design import (
@@ -51,6 +51,7 @@ class JobProfileSchema(BaseModel):
     role: str = ""
     summary: str = ""
     required_skills: list[str] = Field(default_factory=list)
+    preferred_skills: list[str] = Field(default_factory=list)
     responsibilities: list[str] = Field(default_factory=list)
     education_requirement: str | None = None
     experience_requirement: str | None = None
@@ -254,24 +255,54 @@ class LiveInterviewDecisionSchema(BaseModel):
 
 
 class InterviewReportNarrativeSchema(BaseModel):
-    strengths: list[str] = Field(default_factory=list)
-    areas_for_improvement: list[str] = Field(default_factory=list)
-    summary: str
+    strengths: list[str] = Field(default_factory=list, max_length=6)
+    areas_for_improvement: list[str] = Field(default_factory=list, max_length=6)
+    summary: str = Field(min_length=60, max_length=2400)
+
+    @model_validator(mode="after")
+    def validate_report_content(self):
+        self.strengths = [item.strip() for item in self.strengths if item.strip()]
+        self.areas_for_improvement = [
+            item.strip() for item in self.areas_for_improvement if item.strip()
+        ]
+        if not self.strengths:
+            raise ValueError("A qualitative report must contain at least one strength or evidence limitation.")
+        if not self.areas_for_improvement:
+            raise ValueError("A qualitative report must contain at least one actionable improvement area.")
+        if len(self.summary.strip()) < 60:
+            raise ValueError("A qualitative report summary must contain at least 60 characters.")
+        return self
+
+
+ShortEvaluationText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=180),
+]
 
 
 class CriterionEvaluationSchema(BaseModel):
     criterion_id: RubricCriterionId
     awarded_score: int = Field(ge=0, le=max(RUBRIC_MAX_SCORES.values()))
-    evidence: str
+    evidence: str = Field(min_length=1, max_length=240)
 
 
 class AnswerEvaluationSchema(BaseModel):
-    criteria: list[CriterionEvaluationSchema]
-    feedback: str
+    # Exactly four concise rubric rows are required; the backend owns totals.
+    criteria: list[CriterionEvaluationSchema] = Field(min_length=4, max_length=4)
+    feedback: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=320)]
+    strengths: list[ShortEvaluationText] = Field(default_factory=list, max_length=2)
+    weaknesses: list[ShortEvaluationText] = Field(default_factory=list, max_length=2)
+    missing_topics: list[ShortEvaluationText] = Field(default_factory=list, max_length=3)
+    suggested_improvement: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=240),
+    ]
 
-    strengths: list[str] = Field(default_factory=list)
-    weaknesses: list[str] = Field(default_factory=list)
-
-    missing_topics: list[str] = Field(default_factory=list)
-
-    suggested_improvement: str
+    @model_validator(mode="after")
+    def validate_criterion_set(self):
+        criterion_ids = [item.criterion_id for item in self.criteria]
+        if len(set(criterion_ids)) != len(RUBRIC_MAX_SCORES):
+            raise ValueError("Answer evaluation must contain each rubric criterion exactly once.")
+        if set(criterion_ids) != set(RubricCriterionId):
+            raise ValueError("Answer evaluation contains a missing or unexpected rubric criterion.")
+        return self

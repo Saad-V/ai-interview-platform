@@ -1,10 +1,13 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
 from app.models.interview_session import InterviewSession
 from app.models.conversation_turn import ConversationTurn
 from app.models.report import Report
+from app.models.commerce import BillingPolicy
+from app.services.billing import organization_lock, reserve_attempt
+from app.services.organization_access import interview_visible_to
 from app.core.enums import InterviewStatus
 from app.schemas.interview_session import InterviewSessionCreate
 from sqlalchemy.orm import Session
@@ -22,9 +25,16 @@ class InterviewRepository:
             difficulty=interview.difficulty,
             planned_duration_minutes=interview.planned_duration_minutes,
             user_id=user_id,
+            organization_id=interview.organization_id,
         )
         db.add(interview_session)
         try:
+            if interview.organization_id is not None:
+                organization_lock(db, interview.organization_id)
+                policy_id = db.scalar(select(BillingPolicy.id).where(BillingPolicy.organization_id == interview.organization_id))
+                if policy_id is not None:
+                    db.flush()
+                    reserve_attempt(db, interview.organization_id, interview_session.id)
             db.commit()
             db.refresh(interview_session)
         except Exception as e:
@@ -103,7 +113,7 @@ class InterviewRepository:
             db.query(InterviewSession)
             .filter(
                 InterviewSession.id == interview_session_id,
-                InterviewSession.user_id == user_id,
+                interview_visible_to(user_id),
             )
             .first()
         )
@@ -131,7 +141,7 @@ class InterviewRepository:
                 Report,
                 Report.interview_session_id == InterviewSession.id,
             )
-            .filter(InterviewSession.user_id == user_id)
+            .filter(interview_visible_to(user_id))
         )
 
         if cursor is not None:

@@ -11,6 +11,7 @@ from app.models.interview_session import InterviewSession
 from app.models.user import User
 from app.core.security import decode_access_token
 from app.repositories.user_repository import UserRepository
+from app.services.organization_access import interview_visible_to
 
 bearer_scheme = HTTPBearer(auto_error=False)
 user_repository = UserRepository()
@@ -56,7 +57,7 @@ def require_owned_interview_session(
         db.query(InterviewSession)
         .filter(
             InterviewSession.id == session_id,
-            InterviewSession.user_id == current_user.id,
+            interview_visible_to(current_user.id),
         )
         .first()
     )

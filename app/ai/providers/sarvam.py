@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TypeVar
 
 import httpx
+from app.services.usage_meter import record_provider_usage
 from pydantic import BaseModel, ValidationError
 
 from app.ai.providers.errors import (
@@ -110,19 +111,25 @@ class SarvamProvider:
                 json=payload,
             )
         except httpx.TimeoutException as exc:
+            record_provider_usage(model, {}, "timeout")
             raise LLMTimeoutError(
                 f"Sarvam request timed out after {self._timeout_seconds:g}s."
             ) from exc
         except httpx.ConnectError as exc:
+            record_provider_usage(model, {}, "connection_error")
             raise LLMConnectionError("Could not connect to Sarvam Token Factory.") from exc
         except httpx.HTTPError as exc:
+            record_provider_usage(model, {}, "transport_error")
             raise LLMConnectionError("Sarvam HTTP transport failed.") from exc
 
         if response.is_error:
+            record_provider_usage(model, {}, f"http_{response.status_code}")
             self._raise_for_status(response)
 
         try:
             response_data = response.json()
+            if isinstance(response_data, dict):
+                record_provider_usage(model, response_data, "response")
             choice = response_data["choices"][0]
             finish_reason = choice.get("finish_reason")
             if finish_reason == "length":

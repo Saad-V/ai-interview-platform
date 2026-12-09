@@ -10,6 +10,47 @@ AiiN turns a resume and a job description into a tailored mock interview. AI gen
 
 Most "AI interview" tools ask generic questions. AiiN builds the interview *from the actual resume and job description* — every question is grounded in the candidate's real background and the role's real requirements, and every evaluation accounts for how the answer was given (including tolerating speech-to-text transcription artifacts, e.g. "UART" transcribed as "you are tea," so candidates aren't penalized for STT noise).
 
+## Organization workspaces
+
+Apply `alembic upgrade head` against an isolated database before deploying revision `f21ac68d307e`. The migration preserves existing interviews in personal scope. Once you provision any workspace or platform administrator, roll back application releases with the additive schema in place and use a forward migration for schema fixes.
+
+1. Register the initial platform administrator using the regular sign-up flow. Verify the person through your internal process and obtain their account ID from **Workspaces**.
+2. From trusted operations with the intended database configured, run `python -m app.manage_platform_admin <account-id>`.
+3. Open **Workspaces → Platform administration**. Register an organization using the verified owner's account ID. The owner can enroll existing accounts by account ID after confirming their institutional identity. Student numbers and departments are managed by the institution.
+4. Enable student practice in the organization settings when ready. Enrolled students open their workspace from **Student portal**. Practice started there is counted in that organization. The personal practice and history routes remain available.
+
+Store uploaded files outside the frontend and serve them through authenticated document routes. Set `DOCUMENT_STORAGE_ROOT` to a private durable volume accessible by every API process. Retain the existing relative `storage/` directory for uploads created before this migration. Use filesystem permissions and deployment-level encryption appropriate for student documents and back up the database and volume together.
+
+An organization owner can approve one identified platform administrator for one institutional resume using the **Approve resume support access** form. The approval has a stated purpose, expires, and can be revoked. The administrator uses the grant ID in **Approved resume support**. Approvals, revocations and downloads are recorded in the organization audit table.
+
+The tenant API tests run against SQLite by default. To verify PostgreSQL behavior, point `WORKSPACE_TEST_POSTGRES_URL` at a disposable PostgreSQL database with permission to create schemas and run `python -m pytest tests/test_organization_workspaces.py`. The tests create isolated schemas and remove them on exit.
+
+## Campaigns, ingestion and billing
+
+Apply Alembic revision `73b0f582a6ca` on an isolated environment before deployment. After applying it, run the API and both workers against the same PostgreSQL database and private storage volume.
+
+```powershell
+python -m uvicorn app.main:app
+python -m app.workers.run
+python -m app.workers.organization_worker
+```
+
+Generate the deployment's Fernet key once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and store it securely as `INTEGRATION_ENCRYPTION_KEY`. Retain it across releases. Set `PUBLIC_APP_URL` to the frontend origin. Keep provider secrets on the API and worker hosts. Use a same-origin reverse proxy with redacted access logging for OAuth callback query strings.
+
+| Integration | Setup |
+| --- | --- |
+| Google Workspace | Enable Forms, Sheets and Drive APIs in the OAuth project. Register the exact `GOOGLE_REDIRECT_URI` and configure the OAuth client ID and secret. An organization owner connects their Google account from **Resume ingestion**. Choose a Form with the upload question ID or a linked Sheet with tab and column names. The authorized Google account needs access to the uploaded Drive files. Review production verification requirements for the chosen scopes. [Web server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) · [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) |
+| Postmark | Configure the server token and verified sender. Set the delivery/bounce/spam webhook at `/api/v1/webhooks/postmark` with HTTP Basic username `postmark` and the configured webhook secret as the password. An uncertain send remains visible for reconciliation or explicit resend. Resending or reminding rotates the invitation link. [Postmark webhooks](https://postmarkapp.com/developer/webhooks/webhooks-overview) |
+| Razorpay | Configure test credentials first. Point capture, failure, and processed-refund events to `/api/v1/webhooks/razorpay` and set the configured webhook secret. Checkouts use INR. Pending credit purchases and invoices update after an accepted webhook or provider reconciliation. Refunds initiated in Razorpay are reflected after the processed event. [Orders and payments](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) · [Webhook verification](https://razorpay.com/blog/payment-gateway-webhooks-india/) |
+
+1. In **Platform administration → Commercial settings**, set an organization billing policy, create the credit offers you intend to sell, and enter effective Sarvam rate versions. A plan purchase funds a one-, six- or twelve-month term. A renewal is a new term purchase. Recharges have a separate expiry.
+2. In **Organization → Resume ingestion**, start a Google import or upload for an enrolled student. Imports match an exact enrolled institutional email or student number. Review mismatches and inaccessible files in the import job. Students can also upload and select a preferred version.
+3. In **Organization → Campaigns**, create the campaign and upload the job description. Supply required and preferred skills for immediate matching or let the worker extract suggested requirements. Activate the campaign and queue invitations. Each launch snapshots the specific resume, JD, match and campaign configuration.
+4. Institutional attempts reserve one credit or PAYG spending headroom. Completed credit attempts consume the reservation. An unfinished reservation is released after 24 hours. PAYG charges settle after terminal evaluation from priced provider receipts and the policy saved at start. Reconcile unpriced receipts before closing the month. Spending limits gate new admissions based on charges and reservations.
+5. **Billing and usage** shows consumption and monthly exports. Billing months use Asia/Kolkata. The organization worker closes eligible periods automatically. Platform administrators can also close an eligible past month and inspect internal provider costs. Standard term purchase and renewal currently use checkout orders.
+
+The campaign integration tests use simulated provider responses. Configure Google test-user consent, a Postmark test server or authorized recipient, and Razorpay test mode before checking external delivery and settlement. For PostgreSQL concurrency coverage, set `WORKSPACE_TEST_POSTGRES_URL` on a disposable database and run `python -m pytest tests/test_phase3_workflows.py`.
+
 ---
 
 ## How It Works
@@ -361,3 +402,41 @@ API docs are auto-generated by FastAPI at `/docs` once the server is running.
 
 Author
 V Muhammed Saad Sabeel
+
+## Background evaluation and report worker
+
+Answer evaluation and final report generation run outside the live interview request.
+Run the API and the worker as separate processes against the same PostgreSQL database.
+The API commits each answer and its evaluation job in one transaction; the report job
+waits until all answer jobs are completed or have exhausted their retries.
+
+```powershell
+# Terminal 1: API
+uvicorn app.main:app --reload
+
+# Terminal 2: durable answer-evaluation/report worker
+python -m app.workers.run
+```
+
+Configure `EVALUATION_WORKER_POLL_SECONDS`, `EVALUATION_JOB_LEASE_SECONDS`, and
+`EVALUATION_JOB_MAX_ATTEMPTS` in the backend environment. Apply database migrations
+before starting either process:
+
+```powershell
+alembic upgrade head
+```
+
+The report page polls the session detail endpoint while `report_status` is `PENDING`
+or `PROCESSING`. It displays generated strengths and improvement areas when the worker
+finishes. If answer evaluation exhausts its retries, the report is still generated
+from the available transcript and completed evaluations and is marked `PARTIAL`;
+numeric aggregate scores are withheld for incomplete evaluation sets.
+
+For asynchronous per-answer rubric evaluation, configure
+`SARVAM_EVALUATION_MAX_OUTPUT_TOKENS` independently from the live interviewer
+and general model budget. The default is 4096 tokens; ensure this is within
+your Token Factory plan limit. Background evaluations make one model call in
+audit mode (unverifiable evidence is scrubbed rather than prompting a second
+full generation). Max-token truncation and deterministic credential/quota
+errors are terminal job failures; transient network and provider availability
+errors retain bounded retries.

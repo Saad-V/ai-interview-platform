@@ -296,15 +296,6 @@ def test_final_turn_creates_qualitative_report_without_scores(monkeypatch, bluep
     monkeypatch.setattr(interview_service.interview_blueprint_repository, "get_by_session_id", lambda **_kwargs: SimpleNamespace(blueprint_json=single_question_blueprint))
     monkeypatch.setattr(interview_service.conversation_turn_repository, "get_by_session_id", lambda **_kwargs: [])
     monkeypatch.setattr(interview_service, "decide_next_action", lambda _context: LiveInterviewDecisionSchema(action="ADVANCE", reason="Done."))
-    monkeypatch.setattr(
-        interview_service,
-        "_generate_qualitative_report",
-        lambda **_kwargs: InterviewReportNarrativeSchema(
-            strengths=["Described the stack and heap."],
-            areas_for_improvement=["Could explain memory corruption diagnosis."],
-            summary="The candidate described embedded memory regions.",
-        ),
-    )
     monkeypatch.setattr(interview_service.runtime_repository, "persist_answer_transition", lambda **kwargs: saved.update(kwargs) or True)
 
     result = interview_service.submit_answer(object(), session_id, "The stack stores local variables and call frames.")
@@ -313,8 +304,13 @@ def test_final_turn_creates_qualitative_report_without_scores(monkeypatch, bluep
     assert result["report"]["overall_score"] is None
     assert result["report"]["technical_score"] is None
     assert result["report"]["recommendation"] == ""
+    assert result["report"]["report_status"] == "PENDING"
+    assert result["report"]["evaluation_status"] == "PENDING"
+    assert result["report"]["strengths"] == []
+    assert result["report"]["areas_for_improvement"] == []
     assert saved["completed"] is True
     assert saved["report"].overall_score is None
+    assert saved["report"].report_json["report_status"] == "PENDING"
     assert saved["next_state"]["current_question"] is None
 
 
@@ -391,20 +387,12 @@ def test_candidate_stop_request_ends_interview_even_if_action_is_advance(monkeyp
         interviewer_message="Understood. We'll finish here.",
     )
     session_id, _interview, saved = _setup_submit(monkeypatch, blueprint, decision)
-    monkeypatch.setattr(
-        interview_service,
-        "_generate_qualitative_report",
-        lambda **_kwargs: InterviewReportNarrativeSchema(
-            strengths=[],
-            areas_for_improvement=[],
-            summary="The interview was ended at the candidate's request.",
-        ),
-    )
-
     result = interview_service.submit_answer(object(), session_id, "I'd like to stop here.")
 
     assert result["interview_completed"] is True
     assert result["action"] == "END"
+    assert result["report"]["report_status"] == "PENDING"
+    assert saved["report"].report_json["evaluation_status"] == "PENDING"
     assert saved["completed"] is True
 
 

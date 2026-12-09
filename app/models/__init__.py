@@ -8,3 +8,17 @@ from app.models.conversation_turn import ConversationTurn
 from app.models.report import Report
 from app.models.user import User
 from app.models.refresh_token import RefreshToken
+from app.models.evaluation_job import EvaluationJob
+from app.models.campaign import Campaign, CampaignAttempt, CampaignDescription, Invitation, ResumeVersion
+from app.models.commerce import (
+    AttemptBilling, BillingOffer, BillingPolicy, Checkout, CreditEntry, CreditLot, Invoice, PaymentEvent,
+    ProviderRate, ProviderUsage,
+)
+from app.models.integrations import EmailDelivery, GoogleConnection, GoogleImport, GoogleImportRow, GoogleOAuthState
+from app.models.organization import (
+    Organization,
+    OrganizationAuditEvent,
+    OrganizationMembership,
+    PlatformAdministrator,
+    ResumeSupportGrant,
+)

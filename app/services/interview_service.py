@@ -1,8 +1,11 @@
 import uuid
 import logging
+import json
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.providers.errors import (
@@ -14,6 +17,7 @@ from app.ai.providers.errors import (
     LLMUnavailableError,
 )
 from app.models.interview_session import InterviewSession
+from app.models.campaign import CampaignAttempt, ResumeVersion
 from app.repositories.candidate_profile_repository import CandidateProfileRepository
 from app.repositories.interview_blueprint_repository import InterviewBlueprintRepository
 from app.repositories.job_profile_repository import JobProfileRepository
@@ -41,9 +45,10 @@ from app.services.document_parser_service import (
     extract_text,
 )
 from app.core.enums import InterviewStatus
+from app.core.interview_design import RUBRIC_VERSION
 from app.repositories.conversation_turn import ConversationTurnRepository
 from app.schemas.interview_runtime_schema import QuestionResponse
-from app.ai.schemas import InterviewReportNarrativeSchema, LiveInterviewDecisionSchema
+from app.ai.schemas import CandidateProfileSchema, LiveInterviewDecisionSchema
 from app.repositories.interview_runtime_repository import InterviewRuntimeRepository
 from app.services.interview_runtime.controller import (
     build_interview_controller_context,
@@ -59,7 +64,6 @@ from app.services.interview_runtime.state import (
     question_response,
 )
 from app.repositories.report_repository import ReportRepository
-from app.services.interview_report_service import generate_interview_report
 from app.schemas.report import InterviewReportResponse, ReportCreate
 
 interview_repository = InterviewRepository()
@@ -258,20 +262,29 @@ def start_interview(
 
         # These calls share no mutable state. Only the main thread touches the
         # SQLAlchemy Session; worker threads perform network/model operations.
+        campaign_context = None
+        saved_profile = None
+        if getattr(interview, "organization_id", None) is not None:
+            attempt = db.scalar(select(CampaignAttempt).where(CampaignAttempt.session_id == interview_session_id))
+            if attempt is not None:
+                version = db.get(ResumeVersion, attempt.resume_version_id)
+                if version.profile:
+                    saved_profile = CandidateProfileSchema.model_validate(version.profile)
+                campaign_context = json.dumps({"configuration": attempt.campaign_settings, "resume_match": attempt.match})
         with ThreadPoolExecutor(
             max_workers=2,
             thread_name_prefix="interview-preparation",
         ) as executor:
-            candidate_profile_future = executor.submit(
-                generate_candidate_profile,
+            candidate_profile_future = None if saved_profile else executor.submit(
+                copy_context().run, generate_candidate_profile,
                 resume_text,
             )
             job_profile_future = executor.submit(
-                generate_job_profile,
+                copy_context().run, generate_job_profile,
                 job_description_text,
             )
 
-            candidate_profile = candidate_profile_future.result()
+            candidate_profile = saved_profile if saved_profile is not None else candidate_profile_future.result()
             job_profile = job_profile_future.result()
 
         candidate_profile_repository.create_or_update(
@@ -294,6 +307,7 @@ def start_interview(
             job_profile=job_profile,
             duration_minutes=interview.planned_duration_minutes,
             difficulty=interview.difficulty,
+            **({"campaign_context": campaign_context} if campaign_context is not None else {}),
         )
 
         interview_blueprint_repository.create_or_update(
@@ -461,35 +475,6 @@ def _fallback_live_decision() -> LiveInterviewDecisionSchema:
         reason="Live controller unavailable; used deterministic question progression.",
         interviewer_message="Thanks for explaining that. Let's explore another area.",
     )
-
-
-def _generate_qualitative_report(
-    *,
-    blueprint: dict,
-    turns: list[dict],
-) -> InterviewReportNarrativeSchema:
-    try:
-        return generate_interview_report(
-            blueprint=blueprint,
-            conversation_turns=[{"exchange": turn} for turn in turns],
-        )
-    except LLMProviderError as exc:
-        if isinstance(exc, LLMConfigurationError):
-            raise
-        logger.warning(
-            "Qualitative report generation failed; using transcript-only fallback (%s).",
-            type(exc).__name__,
-        )
-        answered = len(turns)
-        return InterviewReportNarrativeSchema(
-            strengths=[],
-            areas_for_improvement=[],
-            summary=(
-                f"The interview was completed with {answered} answered turns. "
-                "A generated qualitative summary is temporarily unavailable; "
-                "review the transcript for the candidate's responses."
-            ),
-        )
 
 
 def _merge_topics(existing: list[str], incoming: list[str], *, limit: int = 20) -> list[str]:
@@ -701,6 +686,8 @@ def submit_answer(
         "parent_question_id": current.get("parent_question_id"),
         "section_title": current["section_title"],
         "question": current["question"],
+        "difficulty": current.get("difficulty", interview.difficulty.value),
+        "expected_topics": current.get("expected_topics", []),
         "candidate_answer": answer,
         "controller_action": action,
         "controller_reason": decision.reason,
@@ -711,23 +698,24 @@ def submit_answer(
         next_state["current_question"] = None
         next_state["last_action"] = "END"
         next_state["completed_main_question_ids"] = completed_main_ids
-        narrative = _generate_qualitative_report(
-            blueprint=blueprint_record.blueprint_json,
-            turns=transcript,
-        )
+        # The final report is created as a pending placeholder. Answer scoring
+        # and narrative generation run in the durable worker after this commit.
         report_data = {
-            "rubric_version": None,
+            "rubric_version": RUBRIC_VERSION,
             "overall_score": None,
             "technical_score": None,
             "communication_score": None,
             "total_awarded_score": None,
             "total_maximum_score": None,
             "question_count": len(transcript),
-            "strengths": narrative.strengths,
-            "areas_for_improvement": narrative.areas_for_improvement,
-            "summary": narrative.summary,
+            "strengths": [],
+            "areas_for_improvement": [],
+            "summary": "Your interview is complete. Answer evaluations and the final report are being prepared.",
             "recommendation": "",
-            "evaluation_status": "NOT_SCORED",
+            "report_status": "PENDING",
+            "evaluation_status": "PENDING",
+            "evaluated_answer_count": 0,
+            "failed_answer_count": 0,
         }
         report_response = InterviewReportResponse.model_validate(report_data)
         report_create = ReportCreate(

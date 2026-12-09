@@ -174,3 +174,71 @@ def test_evaluate_answer_rejects_evidence_excerpts_out_of_order(monkeypatch):
             question=_question(),
             candidate_answer="I used foreign keys to enforce integrity.",
         )
+
+
+def test_background_evaluation_uses_evaluation_model_and_dedicated_token_budget(monkeypatch):
+    captured = []
+    monkeypatch.setattr(
+        answer_evaluation_service.settings,
+        "sarvam_evaluation_max_output_tokens",
+        4096,
+    )
+
+    def fake_generate(**kwargs):
+        captured.append(kwargs)
+        return _evaluation()
+
+    monkeypatch.setattr(
+        answer_evaluation_service,
+        "generate_structured_output",
+        fake_generate,
+    )
+
+    answer_evaluation_service.evaluate_answer(
+        question=_question(),
+        candidate_answer="I used foreign keys to enforce integrity.",
+        allow_unverified_evidence=True,
+    )
+
+    assert len(captured) == 1
+    assert captured[0]["task"] == "evaluation"
+    assert captured[0]["max_output_tokens"] == 4096
+
+
+def test_background_evaluation_does_not_spend_a_second_call_repairing_evidence(monkeypatch):
+    invalid = _evaluation()
+    invalid.criteria[1].evidence = "The candidate covered every expected concept."
+    calls = []
+
+    def fake_generate(**kwargs):
+        calls.append(kwargs)
+        return invalid
+
+    monkeypatch.setattr(
+        answer_evaluation_service,
+        "generate_structured_output",
+        fake_generate,
+    )
+
+    result = answer_evaluation_service.evaluate_answer(
+        question=_question(),
+        candidate_answer="I used foreign keys to enforce integrity.",
+        allow_unverified_evidence=True,
+    )
+
+    assert len(calls) == 1
+    coverage = next(item for item in result.criteria if item.criterion_id == "COVERAGE")
+    assert coverage.awarded_score == 1
+    assert coverage.evidence_verified is False
+    assert coverage.evidence == "Evidence excerpt could not be verified against the answer."
+
+
+def test_answer_evaluation_schema_enforces_compact_output_limits():
+    from pydantic import ValidationError
+
+    evaluation = _evaluation()
+    evaluation.strengths = ["A" * 181]
+    with pytest.raises(ValidationError):
+        answer_evaluation_service.AnswerEvaluationSchema.model_validate(
+            evaluation.model_dump()
+        )

@@ -7,6 +7,7 @@ from app.ai.prompts import (
     build_answer_evaluation_prompt,
 )
 from app.ai.providers.errors import LLMInvalidResponseError
+from app.core.config import settings
 from app.core.interview_design import RUBRIC_VERSION, RUBRIC_MAX_SCORES
 from app.schemas.interview_history import AuditedAnswerEvaluation
 
@@ -81,6 +82,7 @@ def evaluate_answer(
     *,
     question: dict,
     candidate_answer: str,
+    allow_unverified_evidence: bool = False,
 ) -> AuditedAnswerEvaluation:
 
     user_prompt = build_answer_evaluation_prompt(
@@ -88,12 +90,17 @@ def evaluate_answer(
         candidate_answer=candidate_answer,
     )
 
-    for attempt in range(2):
+    # Background evaluation must never make a second full model call just to
+    # repair evidence formatting. Unverifiable quotes are scrubbed below.
+    attempts = 1 if allow_unverified_evidence else 2
+    for attempt in range(attempts):
         evaluation: AnswerEvaluationSchema = generate_structured_output(
             system_prompt=INTERVIEW_EVALUATION_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             response_schema=AnswerEvaluationSchema,
             temperature=0.0,
+            task="evaluation",
+            max_output_tokens=settings.sarvam_evaluation_max_output_tokens,
         )
 
         invalid_criterion = _get_evidence_error(
@@ -127,12 +134,15 @@ STRICT EVIDENCE RULES:
 
 Do not change the response schema.
 """
-        else:
+        elif not allow_unverified_evidence:
             raise LLMInvalidResponseError(
                 "The evaluation model repeatedly returned evidence that "
                 "could not be verified against the candidate answer "
                 f"({invalid_criterion})."
             )
+        # In asynchronous mode, preserve the model's rubric assessment but
+        # scrub unverifiable quotations below. A quote failure must not discard
+        # an otherwise usable answer evaluation or block the final report.
 
     expected_criteria = {
         point["criterion_id"]: point
@@ -164,18 +174,19 @@ Do not change the response schema.
             )
 
         evidence = (criterion.evidence or "").strip()
+        absent_evidence = evidence.casefold() == NOT_PRESENT_EVIDENCE.casefold()
+        evidence_verified = (
+            absent_evidence and criterion.awarded_score == 0
+        ) or _evidence_matches(candidate_answer, evidence)
 
-        if evidence.casefold() == NOT_PRESENT_EVIDENCE.casefold():
-            if criterion.awarded_score:
+        if not evidence_verified:
+            if not allow_unverified_evidence:
                 raise LLMInvalidResponseError(
-                    f"Evaluation returned a positive {criterion_id} "
-                    "score without evidence."
+                    f"Evaluation returned unverifiable evidence for {criterion_id}."
                 )
-
-        elif not _evidence_matches(candidate_answer, evidence):
-            raise LLMInvalidResponseError(
-                f"Evaluation returned unverifiable evidence for {criterion_id}."
-            )
+            # Never persist or display a fabricated quotation. The rubric score
+            # remains available, explicitly marked as lacking a verified quote.
+            evidence = "Evidence excerpt could not be verified against the answer."
 
         evaluated_criteria[criterion_id] = {
             "criterion_id": criterion_id,
@@ -184,6 +195,7 @@ Do not change the response schema.
             "maximum_score": maximum_score,
             "awarded_score": criterion.awarded_score,
             "evidence": evidence,
+            "evidence_verified": evidence_verified,
         }
 
     if set(evaluated_criteria) != set(RUBRIC_MAX_SCORES):
