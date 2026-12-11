@@ -38,7 +38,7 @@ export function useSpeechSynthesis() {
   }, []);
 
   const stop = useCallback(() => {
-    window.speechSynthesis.cancel();
+    window.speechSynthesis?.cancel();
     setIsSpeaking(false);
   }, []);
 

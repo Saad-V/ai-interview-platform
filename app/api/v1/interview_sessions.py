@@ -135,5 +135,6 @@ def submit_answer(
     return submit_answer_service(
         db=db,
         interview_session_id=session_id,
+        turn_number=submit_answer_request.turn_number,
         answer=submit_answer_request.answer,
     )

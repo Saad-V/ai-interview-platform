@@ -1,13 +1,23 @@
-from typing import Type, TypeVar
 import json
+import logging
+import time
+from typing import Type, TypeVar
+
+import httpx
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel
-import time
+
 from app.core.config import settings
 
 MAX_RETRIES = 3
 INITIAL_DELAY = 5
+logger = logging.getLogger(__name__)
+
+
+class AIServiceUnavailable(RuntimeError):
+    """The configured Gemini models could not serve the request temporarily."""
+
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -27,18 +37,6 @@ def _client_for_attempt(attempt: int) -> genai.Client:
     if attempt == 0 or not settings.gemini_api_key_2:
         return primary_client
     return secondary_client
-
-
-def _is_retryable_503(exc: Exception) -> bool:
-    status_value = getattr(exc, "status", None)
-    if isinstance(status_value, int):
-        return status_value == 503
-    if isinstance(status_value, str):
-        normalized = status_value.strip().upper()
-        if normalized in {"503", "UNAVAILABLE"}:
-            return True
-    error_text = str(exc).upper()
-    return "503" in error_text and "UNAVAILABLE" in error_text
 
 
 def _try_generate(
@@ -84,51 +82,38 @@ def generate_structured_output(
     response_schema: Type[T],
     temperature: float = 0.2,
 ) -> T:
-    model_sequence = _build_model_sequence()
-    last_exception: Exception | None = None
+    last_transient_error: Exception | None = None
+    last_missing_model: errors.ClientError | None = None
 
-    for fallback_model in model_sequence:
+    for model in _build_model_sequence():
         for attempt in range(MAX_RETRIES):
-            client = _client_for_attempt(attempt)
             try:
                 return _try_generate(
-                    client=client,
-                    model=fallback_model,
+                    client=_client_for_attempt(attempt),
+                    model=model,
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                     response_schema=response_schema,
                     temperature=temperature,
                 )
-            except errors.ServerError as e:
-                last_exception = e
-                if _is_retryable_503(e):
-                    if attempt < MAX_RETRIES - 1:
-                        delay = INITIAL_DELAY * (2 ** attempt)
-                        print(
-                            f"Gemini model {fallback_model} unavailable (503) on attempt {attempt + 1}. Retrying same model in {delay}s..."
-                        )
-                        time.sleep(delay)
-                        continue
-                    print(
-                        f"Gemini model {fallback_model} unavailable after {MAX_RETRIES} retries. Trying fallback model."
-                    )
+            except (errors.APIError, httpx.TransportError) as exc:
+                if isinstance(exc, errors.ClientError) and exc.code == 404:
+                    last_missing_model = exc
                     break
-                raise
-            except Exception as e:
-                last_exception = e
-                if attempt < MAX_RETRIES - 1:
-                    delay = INITIAL_DELAY * (2 ** attempt)
-                    print(
-                        f"Gemini request failed for model {fallback_model} on attempt {attempt + 1}. Retrying in {delay}s..."
-                    )
-                    time.sleep(delay)
-                    continue
-                print(
-                    f"Gemini request failed for model {fallback_model} after {MAX_RETRIES} retries."
-                )
-                break
+                if isinstance(exc, errors.APIError) and not (
+                    exc.code in (408, 429) or 500 <= exc.code < 600
+                ):
+                    raise
+                last_transient_error = exc
 
-    if last_exception is not None:
-        raise last_exception
+            if attempt < MAX_RETRIES - 1:
+                delay = INITIAL_DELAY * (2 ** attempt)
+                logger.warning("Gemini model %s temporarily unavailable. Retrying in %ss.", model, delay)
+                time.sleep(delay)
 
-    raise RuntimeError("Gemini request failed for all configured models.")
+    if last_transient_error is not None:
+        raise AIServiceUnavailable("All available Gemini models failed temporarily.") from last_transient_error
+    if last_missing_model is not None:
+        raise last_missing_model
+
+    raise RuntimeError("No Gemini model is configured.")

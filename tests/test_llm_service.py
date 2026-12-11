@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from google.genai import errors
 
-from app.ai.llm import generate_structured_output
+from app.ai.llm import AIServiceUnavailable, generate_structured_output
 from app.ai.schemas import CandidateProfileSchema
 
 
@@ -34,7 +34,7 @@ class GenerateStructuredOutputTests(unittest.TestCase):
         )
 
         with patch("app.ai.llm._try_generate", side_effect=unavailable_error), patch("app.ai.llm.time.sleep") as sleep_mock:
-            with self.assertRaises(errors.ServerError):
+            with self.assertRaises(AIServiceUnavailable):
                 generate_structured_output(
                     system_prompt="system",
                     user_prompt="user",
@@ -42,6 +42,25 @@ class GenerateStructuredOutputTests(unittest.TestCase):
                 )
 
         self.assertGreaterEqual(sleep_mock.call_count, 1)
+
+    def test_nonretryable_provider_and_application_failures_are_preserved(self):
+        for failure in (
+            errors.ClientError(400, {}, None),
+            errors.ClientError(401, {}, None),
+            errors.ClientError(403, {}, None),
+            ValueError("rubric validation failed"),
+            RuntimeError("unexpected failure"),
+        ):
+            with self.subTest(failure=failure):
+                with patch("app.ai.llm._try_generate", side_effect=failure) as generate:
+                    with self.assertRaises(type(failure)) as caught:
+                        generate_structured_output(
+                            system_prompt="system",
+                            user_prompt="user",
+                            response_schema=CandidateProfileSchema,
+                        )
+                self.assertIs(caught.exception, failure)
+                generate.assert_called_once()
 
 
 if __name__ == "__main__":

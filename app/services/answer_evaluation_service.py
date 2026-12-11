@@ -8,6 +8,10 @@ from app.core.interview_design import RUBRIC_VERSION, RUBRIC_MAX_SCORES
 from app.schemas.interview_history import AuditedAnswerEvaluation
 
 
+class InvalidRubricEvaluation(ValueError):
+    """Gemini returned criterion scores or evidence that violate the rubric."""
+
+
 def evaluate_answer(
     *,
     question: dict,
@@ -34,25 +38,25 @@ def evaluate_answer(
     for criterion in evaluation.criteria:
         criterion_id = criterion.criterion_id.value
         if criterion_id in evaluated_criteria:
-            raise ValueError(f"Duplicate rubric evaluation for {criterion_id}.")
+            raise InvalidRubricEvaluation(f"Duplicate rubric evaluation for {criterion_id}.")
         if criterion_id not in expected_criteria:
-            raise ValueError(f"Unexpected rubric evaluation for {criterion_id}.")
+            raise InvalidRubricEvaluation(f"Unexpected rubric evaluation for {criterion_id}.")
 
         rubric_point = expected_criteria[criterion_id]
         maximum_score = RUBRIC_MAX_SCORES[criterion_id]
         if criterion.awarded_score > maximum_score:
-            raise ValueError(f"{criterion_id} score exceeds its {maximum_score}-point limit.")
+            raise InvalidRubricEvaluation(f"{criterion_id} score exceeds its {maximum_score}-point limit.")
 
         evidence = criterion.evidence.strip()
         if evidence != "Not present in the answer.":
             normalized_answer = " ".join(candidate_answer.casefold().split())
             normalized_evidence = " ".join(evidence.casefold().split()).strip("\"'")
             if not normalized_evidence or normalized_evidence not in normalized_answer:
-                raise ValueError(
+                raise InvalidRubricEvaluation(
                     f"{criterion_id} evidence must quote the candidate answer."
                 )
         elif criterion.awarded_score:
-            raise ValueError(
+            raise InvalidRubricEvaluation(
                 f"{criterion_id} cannot receive points without answer evidence."
             )
 
@@ -66,7 +70,7 @@ def evaluate_answer(
         }
 
     if set(evaluated_criteria) != set(RUBRIC_MAX_SCORES):
-        raise ValueError("The evaluation must score every rubric criterion exactly once.")
+        raise InvalidRubricEvaluation("The evaluation must score every rubric criterion exactly once.")
 
     ordered_criteria = [
         evaluated_criteria[criterion_id]

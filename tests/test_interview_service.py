@@ -2,11 +2,12 @@ import time
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from fastapi import HTTPException
-from google.genai import errors
 import pytest
 
+from app.ai.llm import AIServiceUnavailable
 from app.api.v1 import interview_sessions
 from app.core.enums import InterviewDifficulty, InterviewStatus
 from app.core.interview_design import RUBRIC_VERSION
@@ -21,10 +22,11 @@ from app.services import interview_service
 
 def test_submit_answer_endpoint_uses_service_handler(monkeypatch):
     session_id = uuid.uuid4()
-    request = SubmitAnswerRequest(answer="sample answer")
+    request = SubmitAnswerRequest(turn_number=1, answer="sample answer")
     captured = {}
 
-    def fake_submit_answer_service(db, interview_session_id, answer):
+    def fake_submit_answer_service(db, interview_session_id, turn_number, answer):
+        captured["turn_number"] = turn_number
         captured["db"] = db
         captured["session_id"] = interview_session_id
         captured["answer"] = answer
@@ -46,6 +48,7 @@ def test_submit_answer_endpoint_uses_service_handler(monkeypatch):
     assert result == {"ok": True}
     assert captured["session_id"] == session_id
     assert captured["answer"] == "sample answer"
+    assert captured["turn_number"] == 1
     assert captured["db"] is object_instance
 
 
@@ -87,18 +90,13 @@ def test_submit_answer_returns_next_question_when_interview_is_not_complete(monk
     )
     monkeypatch.setattr(
         interview_service.conversation_turn_repository,
-        "create",
-        lambda **kwargs: None,
+        "insert_if_unanswered",
+        lambda **kwargs: True,
     )
-    monkeypatch.setattr(
-        interview_service.interview_repository,
-        "update_status",
-        lambda **kwargs: None,
-    )
-
     result = interview_service.submit_answer(
-        db=object(),
+        db=Mock(),
         interview_session_id=session_id,
+        turn_number=1,
         answer="sample answer",
     )
 
@@ -191,7 +189,8 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
         lambda db, interview_session_id, new_status: None,
     )
 
-    result = interview_service.start_interview(db=object(), interview_session_id=session_id)
+    monkeypatch.setattr(interview_service.interview_repository, "transition_status", lambda *_args: True)
+    result = interview_service.start_interview(db=Mock(), interview_session_id=session_id)
 
     assert result == {"Message": "Interview Session Started Successfully"}
     assert isinstance(captured["blueprint"], InterviewBlueprintCreate)
@@ -225,17 +224,20 @@ def test_start_interview_returns_503_when_ai_service_is_unavailable(monkeypatch)
         interview_service,
         "generate_candidate_profile",
         lambda text: (_ for _ in ()).throw(
-            errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}}, None)
+            AIServiceUnavailable("All available models failed")
         ),
     )
-    monkeypatch.setattr(interview_service.interview_repository, "update_status", lambda **kwargs: None)
+    transition = Mock(return_value=True)
+    monkeypatch.setattr(interview_service.interview_repository, "transition_status", transition)
+    db = Mock()
 
-    try:
-        interview_service.start_interview(db=object(), interview_session_id=session_id)
-        assert False, "Expected HTTPException"
-    except HTTPException as exc:
-        assert exc.status_code == 503
-        assert "temporarily unavailable" in exc.detail.lower()
+    with pytest.raises(HTTPException) as error:
+        interview_service.start_interview(db=db, interview_session_id=session_id)
+
+    assert error.value.status_code == 503
+    assert "temporarily unavailable" in error.value.detail["message"]
+    transition.assert_called_with(db, session_id, InterviewStatus.PARSING, InterviewStatus.CREATED)
+    db.rollback.assert_called_once()
 
 
 def test_history_page_scopes_user_and_normalizes_report_fields(monkeypatch):
@@ -486,12 +488,12 @@ def test_final_report_uses_code_calculated_scores_not_narrative_model(monkeypatc
     monkeypatch.setattr(
         interview_service.interview_repository,
         "get_by_id",
-        lambda **_kwargs: SimpleNamespace(status=InterviewStatus.IN_PROGRESS),
+        lambda *_args, **_kwargs: SimpleNamespace(status=InterviewStatus.IN_PROGRESS),
     )
     monkeypatch.setattr(
         interview_service.interview_blueprint_repository,
         "get_by_session_id",
-        lambda **_kwargs: SimpleNamespace(
+        lambda *_args, **_kwargs: SimpleNamespace(
             blueprint_json={
                 "rubric_version": RUBRIC_VERSION,
                 "sections": [
@@ -506,38 +508,39 @@ def test_final_report_uses_code_calculated_scores_not_narrative_model(monkeypatc
     monkeypatch.setattr(
         interview_service.conversation_turn_repository,
         "get_last_turn",
-        lambda **_kwargs: None,
+        lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
         interview_service,
         "evaluate_answer",
         lambda **_kwargs: SimpleNamespace(model_dump=lambda **_dump_kwargs: evaluation_json),
     )
-    monkeypatch.setattr(
-        interview_service.conversation_turn_repository,
-        "create",
-        lambda **kwargs: saved_turns.append(kwargs["conversation_turn"]),
-    )
+
+    def save_turn(db, conversation_turn):
+        saved_turns.append(conversation_turn)
+        return True
+
+    monkeypatch.setattr(interview_service.conversation_turn_repository, "insert_if_unanswered", save_turn)
 
     monkeypatch.setattr(
         interview_service.conversation_turn_repository,
         "get_by_session_id",
-        lambda **_kwargs: [],
+        lambda *_args, **_kwargs: [],
     )
     monkeypatch.setattr(
         interview_service.candidate_profile_repository,
         "get_by_session_id",
-        lambda **_kwargs: object(),
+        lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(
         interview_service.job_profile_repository,
         "get_by_session_id",
-        lambda **_kwargs: object(),
+        lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(
         interview_service,
         "generate_interview_report",
-        lambda **_kwargs: SimpleNamespace(
+        lambda *_args, **_kwargs: SimpleNamespace(
             strengths=["Clear explanation"],
             areas_for_improvement=["Add detail"],
             summary="A capable answer.",
@@ -550,13 +553,14 @@ def test_final_report_uses_code_calculated_scores_not_narrative_model(monkeypatc
     )
     monkeypatch.setattr(
         interview_service.interview_repository,
-        "update_status",
-        lambda **_kwargs: None,
+        "transition_status",
+        lambda *_args: True,
     )
 
     result = interview_service.submit_answer(
-        db=object(),
+        db=Mock(),
         interview_session_id=session_id,
+        turn_number=1,
         answer="I used foreign keys.",
     )
 
@@ -565,6 +569,7 @@ def test_final_report_uses_code_calculated_scores_not_narrative_model(monkeypatc
     assert result["report"]["technical_score"] == 75
     assert result["report"]["communication_score"] == 50
     assert result["report"]["recommendation"] == "Hire"
+    assert saved_turns[0].turn_number == 1
     assert created_reports[0].overall_score == 70
     assert created_reports[0].report_json["total_awarded_score"] == 7
     assert created_reports[0].report_json["total_maximum_score"] == 10

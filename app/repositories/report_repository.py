@@ -13,7 +13,7 @@ class ReportRepository:
         db: Session,
         report: ReportCreate,
     ) -> Report:
-
+        """Stage a report in the caller's transaction."""
         report_model = Report(
             interview_session_id=report.interview_session_id,
             overall_score=report.overall_score,
@@ -22,14 +22,6 @@ class ReportRepository:
         )
 
         db.add(report_model)
-
-        try:
-            db.commit()
-            db.refresh(report_model)
-        except Exception:
-            db.rollback()
-            raise
-
         return report_model
 
     def get_by_session_id(
