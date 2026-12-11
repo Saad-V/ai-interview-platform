@@ -1,9 +1,11 @@
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from google.genai import errors
+from app.ai.llm import AIServiceUnavailable
+from app.models.conversation_turn import ConversationTurn
 from app.models.interview_session import InterviewSession
 from app.repositories.candidate_profile_repository import CandidateProfileRepository
 from app.repositories.interview_blueprint_repository import InterviewBlueprintRepository
@@ -36,7 +38,7 @@ from app.services.document_parser_service import extract_text
 from app.core.enums import InterviewStatus
 from app.repositories.conversation_turn import ConversationTurnRepository
 from app.schemas.interview_runtime_schema import QuestionResponse
-from app.services.answer_evaluation_service import evaluate_answer
+from app.services.answer_evaluation_service import InvalidRubricEvaluation, evaluate_answer
 from app.schemas.conversation_turn import ConversationTurnCreate
 from app.repositories.report_repository import ReportRepository
 from app.services.interview_report_service import generate_interview_report
@@ -51,6 +53,20 @@ job_profile_repository = JobProfileRepository()
 interview_blueprint_repository = InterviewBlueprintRepository()
 conversation_turn_repository = ConversationTurnRepository()
 report_repository = ReportRepository()
+
+@contextmanager
+def _ai_request():
+    try:
+        yield
+    except AIServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "ai_unavailable",
+                "message": "The AI service is temporarily unavailable. Please try again.",
+            },
+        ) from exc
+
 
 def create_interview(
         db: Session,
@@ -194,21 +210,24 @@ def start_interview(
             detail="Interview session not found.",
         )
 
-    if interview.status != InterviewStatus.CREATED:
-        raise HTTPException(
-            status_code=400,
-            detail="Interview preparation already started.",
-        )
+    success = {"Message": "Interview Session Started Successfully"}
+    if interview.status == InterviewStatus.READY:
+        return success
 
-    # Immediately lock the interview by updating status
-    interview_repository.update_status(
-        db=db,
-        interview_session_id=interview_session_id,
-        new_status=InterviewStatus.PARSING,
-    )
+    if not interview_repository.transition_status(
+        db, interview_session_id, InterviewStatus.CREATED, InterviewStatus.PARSING
+    ):
+        db.rollback()
+        interview = interview_repository.get_by_id(db, interview_session_id)
+        if interview is not None and interview.status == InterviewStatus.READY:
+            return success
+        raise HTTPException(
+            status_code=409,
+            detail="Interview preparation is already underway or the interview has begun.",
+        )
+    db.commit()
 
     try:
-
         resume = resume_repository.get_by_session_id(
             db, interview_session_id
         )
@@ -233,7 +252,8 @@ def start_interview(
 
         resume_text = extract_text(Path(resume.storage_path))
 
-        candidate_profile = generate_candidate_profile(resume_text)
+        with _ai_request():
+            candidate_profile = generate_candidate_profile(resume_text)
 
         candidate_profile_repository.create_or_update(
             db=db,
@@ -249,7 +269,8 @@ def start_interview(
             Path(job_description.storage_path)
         )
 
-        job_profile = generate_job_profile(job_description_text)
+        with _ai_request():
+            job_profile = generate_job_profile(job_description_text)
 
         job_profile_repository.create_or_update(
             db=db,
@@ -261,12 +282,13 @@ def start_interview(
 
         # ---------------- Blueprint ----------------
 
-        blueprint = generate_interview_blueprint(
-            candidate_profile=candidate_profile,
-            job_profile=job_profile,
-            duration_minutes=interview.planned_duration_minutes,
-            difficulty=interview.difficulty,
-        )
+        with _ai_request():
+            blueprint = generate_interview_blueprint(
+                candidate_profile=candidate_profile,
+                job_profile=job_profile,
+                duration_minutes=interview.planned_duration_minutes,
+                difficulty=interview.difficulty,
+            )
 
         interview_blueprint_repository.create_or_update(
             db=db,
@@ -283,26 +305,15 @@ def start_interview(
             new_status=InterviewStatus.READY,
         )
 
-        return {
-            "Message": "Interview Session Started Successfully"
-        }
-    except Exception as e:
-        # If any unexpected exception occurs during preparation,
-        # set status back to CREATED and raise.
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.CREATED,
+        return success
+    except Exception:
+        db.rollback()
+        interview_repository.transition_status(
+            db, interview_session_id, InterviewStatus.PARSING, InterviewStatus.CREATED
         )
-
-        error_text = str(e).upper()
-        if isinstance(e, errors.ServerError) or "503" in error_text or "UNAVAILABLE" in error_text:
-            raise HTTPException(
-                status_code=503,
-                detail="AI model is temporarily unavailable. Please try again later.",
-            ) from e
-
+        db.commit()
         raise
+
 
 def begin_interview(
     db: Session,
@@ -344,6 +355,16 @@ def begin_interview(
             ),
         )
 
+    if interview.status == InterviewStatus.READY:
+        started = interview_repository.transition_status(
+            db, interview_session_id, InterviewStatus.READY, InterviewStatus.IN_PROGRESS
+        )
+        db.commit()
+        if not started:
+            interview = interview_repository.get_by_id(db, interview_session_id)
+            if interview is None or interview.status != InterviewStatus.IN_PROGRESS:
+                raise HTTPException(status_code=409, detail="Interview status changed while starting.")
+
     last_turn = conversation_turn_repository.get_last_turn(
         db=db,
         interview_session_id=interview_session_id,
@@ -355,53 +376,94 @@ def begin_interview(
             detail="Interview is already in progress.",
         )
 
-    if interview.status == InterviewStatus.READY:
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.IN_PROGRESS,
-        )
-
     sections = blueprint.blueprint_json["sections"]
 
     first_section = sections[0]
     first_question = first_section["questions"][0]
 
     return QuestionResponse(
-    turn_number=1,
-    section_title=first_section["title"],
-    question=first_question["question"],
-)
+        turn_number=1,
+        section_title=first_section["title"],
+        question=first_question["question"],
+    )
+
+
+def _next_question_response(questions: list[dict], turn_number: int) -> dict:
+    next_question = questions[turn_number]
+    return {
+        "interview_completed": False,
+        "current_question": QuestionResponse(
+            turn_number=turn_number + 1,
+            section_title=next_question["section_title"],
+            question=next_question["question"]["question"],
+        ),
+    }
+
+
+def _replay_answer(
+    db: Session,
+    interview_session_id: uuid.UUID,
+    turn: ConversationTurn | None,
+    answer: str,
+    questions: list[dict],
+) -> dict:
+    if turn is None:
+        raise HTTPException(status_code=409, detail="This interview is missing a previously saved answer.")
+    exchange = turn.exchange_json
+    saved_answer = exchange.get("candidate_answer", exchange.get("answer", exchange.get("response")))
+    if not isinstance(saved_answer, str) or saved_answer.strip() != answer:
+        raise HTTPException(status_code=409, detail="A different answer has already been saved for this question.")
+
+    if turn.turn_number < len(questions):
+        return _next_question_response(questions, turn.turn_number)
+
+    report = report_repository.get_by_session_id(db, interview_session_id)
+    interview = interview_repository.get_by_id(db, interview_session_id)
+    if report is None or interview is None or interview.status != InterviewStatus.COMPLETED:
+        raise HTTPException(status_code=409, detail="The final answer was saved without a completed interview report.")
+    report_data = dict(report.report_json or {})
+    report_data.setdefault("overall_score", report.overall_score)
+    return {
+        "interview_completed": True,
+        "report": InterviewReportResponse.model_validate(report_data).model_dump(),
+    }
 
 
 def submit_answer(
     db: Session,
     interview_session_id: uuid.UUID,
+    turn_number: int,
     answer: str,
 ):
-    interview = interview_repository.get_by_id(db = db, interview_session_id = interview_session_id)
-
+    interview = interview_repository.get_by_id(db, interview_session_id)
     if interview is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Interview session not found.",
+        raise HTTPException(status_code=404, detail="Interview session not found.")
+
+    blueprint = interview_blueprint_repository.get_by_session_id(db, interview_session_id)
+    if blueprint is None:
+        raise HTTPException(status_code=404, detail="Interview blueprint not found.")
+
+    questions = [
+        {"section_title": section["title"], "question": question}
+        for section in blueprint.blueprint_json["sections"]
+        for question in section["questions"]
+    ]
+    if not 1 <= turn_number <= len(questions):
+        raise HTTPException(status_code=422, detail="Turn number is outside this interview's question range.")
+
+    last_turn = conversation_turn_repository.get_last_turn(db, interview_session_id)
+    last_turn_number = last_turn.turn_number if last_turn else 0
+    if turn_number <= last_turn_number:
+        saved_turn = (
+            last_turn if turn_number == last_turn_number
+            else conversation_turn_repository.get_by_turn_number(db, interview_session_id, turn_number)
         )
+        return _replay_answer(db, interview_session_id, saved_turn, answer, questions)
 
     if interview.status != InterviewStatus.IN_PROGRESS:
-        raise HTTPException(
-            status_code=400,
-            detail="Interview is not in progress.",
-        )
-    
-    blueprint = interview_blueprint_repository.get_by_session_id(
-        db = db,
-        interview_session_id = interview_session_id
-    )
-    if blueprint is None:
-        raise HTTPException(
-            status_code = 404,
-            detail = 'Interview Blueprint details not found'
-        )
+        raise HTTPException(status_code=400, detail="Interview is not in progress.")
+    if turn_number != last_turn_number + 1:
+        raise HTTPException(status_code=409, detail="This question is not the current unanswered question.")
     if blueprint.blueprint_json.get("rubric_version") != RUBRIC_VERSION:
         raise HTTPException(
             status_code=409,
@@ -410,55 +472,33 @@ def submit_answer(
                 "scored consistently. Please start a new interview."
             ),
         )
-    
-    sections = blueprint.blueprint_json["sections"]
 
-    questions = []
-
-    for section in sections:
-        for question in section["questions"]:
-            questions.append(
-                {
-                    "section_title": section["title"],
-                    "question": question,
-                }
-            )
-    
-    last_turn = conversation_turn_repository.get_last_turn(db = db, interview_session_id = interview_session_id)
-    if last_turn is None:
-        question_index = 0
-        turn_number = 1
-    else:
-        question_index = last_turn.turn_number
-        turn_number = last_turn.turn_number + 1
-    
-    current = questions[question_index]
-
-    section_title = current["section_title"]
+    current = questions[turn_number - 1]
     current_question = current["question"]
+    try:
+        with _ai_request():
+            evaluation = evaluate_answer(question=current_question, candidate_answer=answer)
+    except InvalidRubricEvaluation as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "invalid_evaluation",
+                "message": "The AI evaluation did not meet the scoring rubric. Please try again.",
+            },
+        ) from exc
 
-    evaluation = evaluate_answer(
-        question=current_question,
-        candidate_answer=answer,
-    )
-
-    next_question_index = question_index + 1
-    is_final_answer = next_question_index >= len(questions)
     evaluation_json = evaluation.model_dump(mode="json")
     answer_exchange = {
-        "section_title": section_title,
+        "section_title": current["section_title"],
         "question": current_question["question"],
         "candidate_answer": answer,
     }
-    report_data = None
-    report = None
-    overall_score = None
-
-    if is_final_answer:
-        previous_turns = conversation_turn_repository.get_by_session_id(
-            db=db,
-            interview_session_id=interview_session_id,
-        )
+    report_record = None
+    if turn_number == len(questions):
+        previous_turns = [
+            turn for turn in conversation_turn_repository.get_by_session_id(db, interview_session_id)
+            if turn.turn_number < turn_number
+        ]
         if len(previous_turns) + 1 != len(questions):
             raise HTTPException(
                 status_code=500,
@@ -493,16 +533,17 @@ def submit_answer(
                 detail=f"Could not calculate a valid interview score: {exc}",
             ) from exc
 
-        narrative = generate_interview_report(
-            blueprint=blueprint.blueprint_json,
-            conversation_turns=[
-                {
-                    "exchange": turn.exchange_json,
-                    "evaluation": turn.evaluation_json,
-                }
-                for turn in previous_turns
-            ] + [{"exchange": answer_exchange, "evaluation": evaluation_json}],
-        )
+        with _ai_request():
+            narrative = generate_interview_report(
+                blueprint=blueprint.blueprint_json,
+                conversation_turns=[
+                    {
+                        "exchange": turn.exchange_json,
+                        "evaluation": turn.evaluation_json,
+                    }
+                    for turn in previous_turns
+                ] + [{"exchange": answer_exchange, "evaluation": evaluation_json}],
+            )
         overall_score = float(calculated_scores["overall_score"])
         report_data = {
             "rubric_version": RUBRIC_VERSION,
@@ -513,50 +554,40 @@ def submit_answer(
             "recommendation": recommendation_for_score(overall_score),
         }
         report = InterviewReportResponse.model_validate(report_data)
-
-    conversation_turn_repository.create(
-        db=db,
-        conversation_turn=ConversationTurnCreate(
+        report_record = ReportCreate(
             interview_session_id=interview_session_id,
-            turn_number=turn_number,
-            exchange_json=answer_exchange,
-            evaluation_json=evaluation_json,
-        ),
-    )
+            overall_score=overall_score,
+            report_json=report_data,
+        )
+        response = {"interview_completed": True, "report": report.model_dump()}
+    else:
+        response = _next_question_response(questions, turn_number)
 
-    if is_final_answer:
-        if report_data is None or report is None or overall_score is None:
-            raise RuntimeError("Final interview report was not prepared.")
-        report_repository.create(
+    # The unique turn constraint chooses the winning request after AI generation.
+    # A conflicting insert waits for that transaction to commit or roll back.
+    try:
+        inserted = conversation_turn_repository.insert_if_unanswered(
             db=db,
-            report=ReportCreate(
+            conversation_turn=ConversationTurnCreate(
                 interview_session_id=interview_session_id,
-                overall_score=overall_score,
-                report_json=report_data,
-                pdf_storage_path=None,
+                turn_number=turn_number,
+                exchange_json=answer_exchange,
+                evaluation_json=evaluation_json,
             ),
         )
+        if inserted:
+            if report_record is not None:
+                report_repository.create(db=db, report=report_record)
+                if not interview_repository.transition_status(
+                    db, interview_session_id, InterviewStatus.IN_PROGRESS, InterviewStatus.COMPLETED
+                ):
+                    raise HTTPException(status_code=409, detail="Interview status changed during finalization.")
+            db.commit()
+            return response
+    except Exception:
+        db.rollback()
+        raise
 
-        interview_repository.update_status(
-            db=db,
-            interview_session_id=interview_session_id,
-            new_status=InterviewStatus.COMPLETED,
-        )
-
-        return {
-            "interview_completed": True,
-            "report": report.model_dump(),
-        }
-
-    next_question = questions[next_question_index]
-    return {
-        "interview_completed": False,
-        "current_question": QuestionResponse(
-            turn_number=turn_number + 1,
-            section_title=next_question["section_title"],
-            question=next_question["question"]["question"],
-        ),
-    }
-
-
-    
+    db.rollback()
+    saved_turn = conversation_turn_repository.get_by_turn_number(db, interview_session_id, turn_number)
+    return _replay_answer(db, interview_session_id, saved_turn, answer, questions)

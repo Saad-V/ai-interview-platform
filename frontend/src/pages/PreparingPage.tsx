@@ -4,8 +4,7 @@ import { motion } from 'framer-motion';
 import { AlertCircle, ArrowRight } from 'lucide-react';
 import StepProgress from '../components/StepProgress';
 import { useInterview } from '../hooks/useInterview';
-import { interviewService } from '../services/interviewService';
-import { AxiosError } from 'axios';
+import { getInterviewError, interviewService } from '../services/interviewService';
 
 const PREPARATION_STEPS = [
   { label: 'Parsing Resume', description: 'Extracting key information...' },
@@ -21,35 +20,27 @@ const STEP_INTERVAL_MS = 20_000;
 export default function PreparingPage() {
   const navigate = useNavigate();
   const { sessionId } = useInterview();
-  const [hasStarted, setHasStarted] = useState(false);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const requestPending = useRef(false);
 
   // Simulate step progression only after starting
   useEffect(() => {
-    if (hasStarted && !error) {
-      intervalRef.current = setInterval(() => {
-        setCurrentStep((prev) => {
-          const next = prev + 1;
-          if (next >= PREPARATION_STEPS.length - 1) {
-            if (intervalRef.current) clearInterval(intervalRef.current);
-            return PREPARATION_STEPS.length - 1;
-          }
-          return next;
-        });
-      }, STEP_INTERVAL_MS);
-    }
+    if (!isPreparing) return;
+    const interval = setInterval(() => {
+      setCurrentStep(prev => Math.min(prev + 1, PREPARATION_STEPS.length - 1));
+    }, STEP_INTERVAL_MS);
 
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [hasStarted, error]);
+    return () => clearInterval(interval);
+  }, [isPreparing]);
 
   const handleStart = async () => {
-    if (!sessionId || hasStarted) return;
+    if (!sessionId || requestPending.current) return;
 
-    setHasStarted(true);
+    requestPending.current = true;
+    setIsPreparing(true);
+    setCurrentStep(0);
     setError(null);
 
     try {
@@ -63,17 +54,9 @@ export default function PreparingPage() {
 
       navigate("/interview");
     } catch (err) {
-      if (err instanceof AxiosError) {
-        if (err.response?.status === 400) {
-          setError("Interview preparation already started.");
-        } else if (err.response?.status === 500) {
-          setError("Something went wrong while preparing the interview.");
-        } else {
-          setError("Preparation failed. Please try again.");
-        }
-      } else {
-        setError("Preparation failed. Please try again.");
-      }
+      setError(getInterviewError(err, 'Preparation failed. Please try again.').message);
+      setIsPreparing(false);
+      requestPending.current = false;
     }
   };
 
@@ -91,8 +74,14 @@ export default function PreparingPage() {
           <h2 className="text-xl font-bold mb-2">Preparation Failed</h2>
           <p className="text-text-secondary text-sm mb-6">{error}</p>
           <button
+            onClick={handleStart}
+            className="mr-3 px-6 py-3 btn-gradient rounded-xl transition-colors"
+          >
+            Retry Preparation
+          </button>
+          <button
             onClick={() => navigate('/setup')}
-            className="px-6 py-3 btn-gradient rounded-xl transition-colors"
+            className="px-6 py-3 rounded-xl transition-colors"
           >
             Go Back
           </button>
@@ -114,21 +103,21 @@ export default function PreparingPage() {
             AiiN
           </div>
           <h1 className="editorial mb-3 text-4xl md:text-5xl">
-            {hasStarted ? (
+            {isPreparing ? (
               <>Preparing your interview</>
             ) : (
               <>Ready to begin?</>
             )}
           </h1>
           <p className="text-text-secondary text-sm max-w-sm mx-auto">
-            {hasStarted
+            {isPreparing
               ? "Our AI is analyzing your documents and crafting a personalized interview. This may take a couple of minutes."
               : "Click the button below to start generating your personalized interview questions."
             }
           </p>
         </motion.div>
 
-        {!hasStarted ? (
+        {!isPreparing ? (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

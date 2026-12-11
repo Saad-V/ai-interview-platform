@@ -17,7 +17,7 @@ export const InterviewStatus = {
 
 export type InterviewStatus = (typeof InterviewStatus)[keyof typeof InterviewStatus];
 
-export type InterviewPhase = 'idle' | 'speaking' | 'listening' | 'thinking';
+export type InterviewPhase = 'idle' | 'speaking' | 'listening' | 'thinking' | 'retry';
 
 // ── Request Types ──
 
@@ -27,6 +27,7 @@ export interface InterviewSessionCreate {
 }
 
 export interface SubmitAnswerRequest {
+  turn_number: number;
   answer: string;
 }
 

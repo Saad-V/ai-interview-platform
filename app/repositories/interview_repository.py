@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, update
 from app.models.interview_session import InterviewSession
 from app.models.conversation_turn import ConversationTurn
 from app.models.report import Report
@@ -55,6 +55,28 @@ class InterviewRepository:
                 raise e
         return interview_session
     
+    def transition_status(
+        self,
+        db: Session,
+        interview_session_id: uuid.UUID,
+        expected_status: InterviewStatus,
+        new_status: InterviewStatus,
+    ) -> bool:
+        """Apply a status change only from the expected state, within the caller's transaction."""
+        values: dict[str, InterviewStatus | datetime] = {"status": new_status}
+        if new_status == InterviewStatus.COMPLETED:
+            values["completed_at"] = datetime.now(timezone.utc)
+        statement = (
+            update(InterviewSession)
+            .where(
+                InterviewSession.id == interview_session_id,
+                InterviewSession.status == expected_status,
+            )
+            .values(**values)
+            .returning(InterviewSession.id)
+        )
+        return db.execute(statement).scalar_one_or_none() is not None
+
     def get_by_id(
         self,
         db: Session,
@@ -63,6 +85,7 @@ class InterviewRepository:
         return (
             db.query(InterviewSession)
             .filter(InterviewSession.id == interview_session_id)
+            .populate_existing()
             .first()
         )
 

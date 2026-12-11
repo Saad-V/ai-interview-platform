@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Loader2, AlertCircle } from 'lucide-react';
 import { useInterview, useInterviewDispatch } from '../hooks/useInterview';
-import { interviewService } from '../services/interviewService';
-import type { QuestionResponse, InterviewReport, InterviewPhase } from '../types/interview';
+import { getInterviewError, interviewService } from '../services/interviewService';
+import type { QuestionResponse, InterviewPhase } from '../types/interview';
 import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 import InterviewProgress from '../components/interview/InterviewProgress';
@@ -17,12 +17,16 @@ export default function InterviewPage() {
   const { sessionId } = useInterview();
   const dispatch = useInterviewDispatch();
   const hasBegun = useRef(false);
+  const submitting = useRef(false);
+  const acceptTranscript = useRef(false);
+  const speechVersion = useRef(0);
 
   // ── Data state ──
   const [question, setQuestion] = useState<QuestionResponse | null>(null);
   const [answer, setAnswer] = useState('');
   const [isLoadingQuestion, setIsLoadingQuestion] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [canEditRetry, setCanEditRetry] = useState(false);
   const [turnCount, setTurnCount] = useState(0);
 
   // ── Phase state machine ──
@@ -39,7 +43,7 @@ export default function InterviewPage() {
 
   // ── Sync transcript into answer state ──
   useEffect(() => {
-    if (transcript) {
+    if (acceptTranscript.current && transcript) {
       setAnswer(transcript);
     }
   }, [transcript]);
@@ -47,9 +51,14 @@ export default function InterviewPage() {
   // ── Speak the question when it arrives ──
   const speakQuestion = useCallback(
     (text: string) => {
+      const version = ++speechVersion.current;
+      acceptTranscript.current = false;
+      submitting.current = false;
       setPhase('speaking');
       speak(text, {
         onEnd: () => {
+          if (speechVersion.current !== version) return;
+          acceptTranscript.current = true;
           setPhase('listening');
           startListening();
         },
@@ -80,10 +89,7 @@ export default function InterviewPage() {
         }
       } catch (err) {
         if (!cancelled) {
-          const message =
-            err instanceof Error
-              ? err.message
-              : 'Failed to start the interview.';
+          const { message } = getInterviewError(err, 'Failed to start the interview.');
           setError(message);
           setIsLoadingQuestion(false);
         }
@@ -104,10 +110,19 @@ export default function InterviewPage() {
     }
   }, [question, isLoadingQuestion, speakQuestion]);
 
+  useEffect(() => () => {
+    speechVersion.current++;
+    acceptTranscript.current = false;
+    stop();
+    stopListening();
+  }, [stop, stopListening]);
+
   // ── Submit answer ──
   const handleSubmit = async () => {
-    if (!sessionId || !answer.trim()) return;
+    if (submitting.current || !sessionId || !question || !answer.trim()) return;
 
+    submitting.current = true;
+    acceptTranscript.current = false;
     stopListening();
     setPhase('thinking');
     setError(null);
@@ -115,13 +130,13 @@ export default function InterviewPage() {
     try {
       const response = await interviewService.submitAnswer(
         sessionId,
-        answer.trim()
+        { turn_number: question.turn_number, answer: answer.trim() },
       );
 
       if (response.interview_completed && response.report) {
         dispatch({
           type: 'SET_REPORT',
-          payload: response.report as InterviewReport,
+          payload: response.report,
         });
         navigate('/report');
       } else if (response.current_question) {
@@ -130,19 +145,21 @@ export default function InterviewPage() {
         resetTranscript();
         setQuestion(response.current_question);
         setTurnCount(response.current_question.turn_number);
+      } else {
+        throw new Error('The server did not confirm the submitted answer.');
       }
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to submit answer.';
+      const { message, aiUnavailable } = getInterviewError(err, 'Could not confirm the answer. Retry with the same answer.');
       setError(message);
-      setPhase('idle');
+      setCanEditRetry(aiUnavailable);
+      setPhase('retry');
+      submitting.current = false;
     }
   };
 
   // ── Replay the current question ──
   const handleReplay = () => {
-    if (!question) return;
-    stop();
+    if (!question || submitting.current || phase === 'retry') return;
     stopListening();
     speakQuestion(question.question);
   };
@@ -220,6 +237,7 @@ export default function InterviewPage() {
           value={answer}
           onChange={(event) => setAnswer(event.target.value)}
           disabled={phase === 'thinking'}
+          readOnly={phase === 'retry' && !canEditRetry}
         />
         {error && (
           <div role="alert" className="mt-4 rounded-lg border border-border bg-surface px-4 py-3 text-sm text-text-secondary">
@@ -229,10 +247,11 @@ export default function InterviewPage() {
         )}
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
-          <ReplayButton onReplay={handleReplay} disabled={isSpeaking || phase === 'thinking'} />
+          <ReplayButton onReplay={handleReplay} disabled={isSpeaking || phase === 'thinking' || phase === 'retry'} />
           <SubmitButton
-            disabled={phase !== 'listening' || !answer.trim()}
+            disabled={(phase !== 'listening' && phase !== 'retry') || !answer.trim()}
             isSubmitting={phase === 'thinking'}
+            isRetry={phase === 'retry'}
             onSubmit={handleSubmit}
           />
         </div>

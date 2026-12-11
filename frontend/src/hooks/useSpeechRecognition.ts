@@ -32,21 +32,21 @@ export function useSpeechRecognition(): SpeechRecognitionResult {
       return;
     }
 
-    // Stop any existing session
-    if (recognitionRef.current) {
-      recognitionRef.current.abort();
-    }
-
+    const previousRecognition = recognitionRef.current;
     const recognition = new SpeechRecognitionAPI();
+    recognitionRef.current = recognition;
+    previousRecognition?.abort();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = "en-US";
 
     recognition.onstart = () => {
+      if (recognitionRef.current !== recognition) return;
       setIsListening(true);
     };
 
     recognition.onresult = (event: any) => {
+      if (recognitionRef.current !== recognition) return;
       // Accumulate all final results into a single transcript
       let accumulated = "";
       for (let i = 0; i < event.results.length; i++) {
@@ -62,11 +62,14 @@ export function useSpeechRecognition(): SpeechRecognitionResult {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     recognition.onerror = (event: any) => {
+      if (recognitionRef.current !== recognition) return;
       console.error("Speech recognition error:", event.error);
       setIsListening(false);
     };
 
     recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
       setIsListening(false);
       // Clean up audio level stuff
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
@@ -80,6 +83,10 @@ export function useSpeechRecognition(): SpeechRecognitionResult {
     // Start AudioContext for volume level tracking first to prevent mic access conflict
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recognitionRef.current !== recognition) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       streamRef.current = stream;
       
       const AudioContextAPI = window.AudioContext || (window as any).webkitAudioContext;
@@ -114,13 +121,12 @@ export function useSpeechRecognition(): SpeechRecognitionResult {
       updateLevel();
 
       // Now start the speech recognition
-      recognitionRef.current = recognition;
       recognition.start();
 
     } catch (err) {
+      if (recognitionRef.current !== recognition) return;
       console.error("Error accessing microphone:", err);
       // Even if visualizer fails, try to start recognition
-      recognitionRef.current = recognition;
       try {
           recognition.start();
       } catch (e) {
@@ -130,10 +136,9 @@ export function useSpeechRecognition(): SpeechRecognitionResult {
   }, []);
 
   const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      recognitionRef.current = null;
-    }
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    recognition?.abort();
     
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);

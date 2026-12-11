@@ -10,6 +10,7 @@ const statusConfig: Record<InterviewPhase, { label: string }> = {
   speaking: { label: "Speaking…" },
   listening: { label: "Listening…" },
   thinking: { label: "Thinking…" },
+  retry: { label: "Ready to retry" },
 };
 
 export default function StatusIndicator({ phase }: StatusIndicatorProps) {
