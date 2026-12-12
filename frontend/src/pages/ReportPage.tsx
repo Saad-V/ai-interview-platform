@@ -77,7 +77,7 @@ export default function ReportPage() {
   ] as const;
 
   return (
-    <main className="mx-auto max-w-4xl px-5 pb-20 pt-28 sm:px-8">
+    <main className="reading-page mx-auto max-w-4xl">
       <header className="border-b border-border pb-8">
         <p className="eyebrow text-text-muted">Your interview report</p>
         <h1 className="editorial mt-5 text-5xl sm:text-6xl">A clear next step.</h1>

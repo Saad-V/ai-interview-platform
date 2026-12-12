@@ -154,13 +154,6 @@ Total question count: {sum(counts.values())}
 Selected difficulty: {difficulty.value}
 Difficulty definition: {DIFFICULTY_DEFINITIONS[difficulty]}
 
-Exact section quotas and weights:
-
-- INTRODUCTION: 10% weight
-- PROJECTS: 35% weight
-- TECHNICAL: 35% weight
-- BEHAVIORAL: 20% weight
-
 Exact question count per section:
 {section_counts}
 

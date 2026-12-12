@@ -38,9 +38,9 @@ export default function OrganizationOperations({ org, userId, totalStudents }: {
         'Awaiting evaluation': data.awaiting_evaluation, 'Incomplete interviews': data.incomplete_count,
         ...(data.average_score === null ? {} : { 'Shared average / 100': data.average_score }),
       }} />
-      <section className="card space-y-4 p-5">
+      <section className="section-rule space-y-4">
         <h2 className="text-xl font-semibold">Needs attention</h2>
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="split-section">
           {([['Overdue invitations', data.overdue], ['Incomplete interviews', data.incomplete]] as const).map(([label, rows]) =>
             <div key={label}>
               <h3 className="font-semibold">{label}</h3>
@@ -60,8 +60,8 @@ export default function OrganizationOperations({ org, userId, totalStudents }: {
             </div>)}
         </div>
       </section>
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section className="card space-y-2 p-5">
+      <div className="split-section">
+        <section className="section-rule space-y-2">
           <h2 className="text-lg font-semibold">Upcoming rounds</h2>
           {!data.rounds.length && <p className="text-sm text-text-secondary">No rounds scheduled.</p>}
           <ul className="divide-y divide-border">{data.rounds.map((round) => <li className="py-2 text-sm" key={round.id}>
@@ -70,7 +70,7 @@ export default function OrganizationOperations({ org, userId, totalStudents }: {
             <p className="text-text-secondary">{formatInTimezone(round.opens_at, round.timezone)}</p>
           </li>)}</ul>
         </section>
-        <section className="card space-y-2 p-5">
+        <section className="section-rule space-y-2">
           <h2 className="text-lg font-semibold">Competency gaps</h2>
           <p className="text-sm text-text-secondary">Based on verified judgments in shared reports.</p>
           <ul className="space-y-2">{Object.entries(data.competencies).filter(([, item]) => item.verified).map(([name, item]) =>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { AudioLines, CircleHelp, Clock3, Maximize, Mic, MicOff, PhoneOff, RotateCw, Send, Settings2, Volume2 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useInterview } from '../hooks/useInterview';
 import { useInterviewVoice, type VoiceMode } from '../hooks/useInterviewVoice';
@@ -7,9 +8,9 @@ import { interviewService } from '../services/interviewService';
 import { errorMessage } from '../services/workspace';
 import type { VoiceLanguage } from '../services/interviewVoice';
 import { InterviewStatus, type QuestionResponse } from '../types/interview';
-import InterviewProgress from '../components/interview/InterviewProgress';
-import ReplayButton from '../components/interview/ReplayButton';
-import SubmitButton from '../components/interview/SubmitButton';
+import InterviewCamera from '../components/interview/InterviewCamera';
+import InterviewRoomForm from '../components/interview/InterviewRoomForm';
+import './interview-room.css';
 
 type Draft = {
   version: number;
@@ -60,6 +61,13 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [seconds, setSeconds] = useState<number | null>(null);
+  const [deadline, setDeadline] = useState<string | null>(null);
+  const [online, setOnline] = useState(() => navigator.onLine);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [enteringFullscreen, setEnteringFullscreen] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState('');
+  const room = useRef<HTMLElement>(null);
   const pending = useRef(false);
   const deadlineHandled = useRef(false);
   const draft = useRef<Draft>({ version: -1, text: '' });
@@ -77,15 +85,17 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
 
   const voice = useInterviewVoice(sessionId, updateAnswer);
   const { cancelMic, finishMic, play, stopVoice, unlockAudio } = voice;
+  const isFullscreen = useCallback(() => room.current !== null && document.fullscreenElement === room.current, []);
   const applyQuestion = useCallback((next: QuestionResponse) => {
     draft.current = readDraft(key, next.runtime_version);
     storeDraft(key, draft.current.text ? draft.current : null);
     setAnswer(draft.current.text);
+    setDeadline(next.deadline_at);
     setQuestion(next);
   }, [key]);
 
   const reconnect = useCallback(async () => {
-    if (pending.current) return;
+    if (pending.current || !isFullscreen()) return;
     pending.current = true;
     started.current = true;
     stopVoice();
@@ -98,7 +108,7 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
       if (!mounted.current) return;
       applyQuestion(next);
       deadlineHandled.current = false;
-      play(next);
+      if (isFullscreen()) play(next, draft.current.text);
     } catch (failure) {
       if (!mounted.current) return;
       try {
@@ -120,20 +130,56 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
       pending.current = false;
       setLoading(false);
     }
-  }, [applyQuestion, cancelMic, completionPath, key, navigate, play, sessionId, stopVoice]);
+  }, [applyQuestion, cancelMic, completionPath, isFullscreen, key, navigate, play, sessionId, stopVoice]);
 
   useEffect(() => {
     mounted.current = true;
-    const onOnline = () => { if (started.current) void reconnect(); };
+    const onOnline = () => {
+      setOnline(true);
+      if (started.current) void reconnect();
+    };
+    const onOffline = () => setOnline(false);
+    const onFullscreenChange = () => {
+      const active = isFullscreen();
+      setFullscreen(active);
+      if (!active) {
+        stopVoice();
+        cancelMic();
+        setSupportOpen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     return () => {
       mounted.current = false;
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
     };
-  }, [reconnect]);
+  }, [cancelMic, isFullscreen, reconnect, stopVoice]);
 
-  function connectWithAudio() {
+  async function connectWithAudio() {
+    if (enteringFullscreen) return;
+    setFullscreenError('');
     unlockAudio();
+    if (!isFullscreen()) {
+      if (!room.current?.requestFullscreen || !document.fullscreenEnabled) {
+        setFullscreenError('Fullscreen is unavailable. Open this interview in a browser that supports fullscreen.');
+        return;
+      }
+      try {
+        setEnteringFullscreen(true);
+        await room.current.requestFullscreen();
+      } catch {
+        setFullscreenError('Fullscreen could not open. Allow fullscreen in your browser and try again.');
+        return;
+      } finally {
+        setEnteringFullscreen(false);
+      }
+    }
+    if (!mounted.current || !isFullscreen()) return;
+    setFullscreen(true);
     void reconnect();
   }
 
@@ -156,7 +202,6 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
     }
   }, [completionPath, finishMic, key, navigate, sessionId, stopVoice]);
 
-  const deadline = question?.deadline_at;
   useEffect(() => {
     if (!deadline) return;
     const tick = () => {
@@ -173,7 +218,7 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
   }, [deadline, finish]);
 
   async function submit() {
-    if (!question || pending.current || !draft.current.text.trim() || !draft.current.mode) return;
+    if (!question || !isFullscreen() || pending.current || !draft.current.text.trim() || !draft.current.mode) return;
     pending.current = true;
     setBusy(true);
     setError('');
@@ -200,7 +245,7 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
         navigate(completionPath, { replace: true });
       } else if (response.current_question) {
         applyQuestion(response.current_question);
-        play(response.current_question, submittedAt);
+        if (isFullscreen()) play(response.current_question, draft.current.text, submittedAt);
       }
     } catch (failure) {
       setError(errorMessage(failure));
@@ -210,78 +255,142 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
     }
   }
 
-  if (loading || !question) return (
-    <main className="mx-auto min-h-screen max-w-3xl px-5 pb-16 pt-28 sm:px-8">
-      <h1 className="editorial text-4xl">{loading ? 'Connecting to interview…' : 'Voice interview'}</h1>
-      {!loading && !error && <p className="mt-4 text-text-secondary">Turn on your sound. The interviewer will read each question aloud, and you’ll answer using your microphone.</p>}
-      {error && <p className="mt-4" role="alert">{error}</p>}
-      {!loading && <button className="primary-action mt-5" onClick={connectWithAudio}>
-        {error ? 'Reconnect' : 'Start voice interview'}
-      </button>}
-    </main>
-  );
+  const clock = seconds === null ? '–:––' : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const micBusy = busy || voice.connecting || voice.recording || voice.finishing;
+  const sections = question?.sections ?? [];
+  const completedSections = sections.filter(([, complete, total]) => complete === total).length;
+  const phase = !question ? (loading ? 'Connecting…' : 'Voice interview')
+    : busy ? 'Processing…'
+      : voice.speaking ? (voice.heardQuestion
+        ? voice.waitingForSpeech ? 'Interviewer speaking · Speak to interrupt' : 'Interviewer speaking'
+        : 'Preparing audio…')
+        : voice.connecting ? 'Connecting microphone…'
+          : voice.finishing ? 'Finishing transcript…'
+            : voice.recording ? 'Listening to you'
+              : !voice.heardQuestion ? 'Play the question to continue'
+                : answer.trim() ? 'Answer ready to send' : voice.waitingForSpeech ? 'Speak to answer' : 'Ready for your answer';
 
-  const clock = seconds === null ? null : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   return (
-    <main className="mx-auto min-h-screen max-w-3xl px-5 pb-16 pt-28 sm:px-8">
-      <InterviewProgress mainQuestionsCompleted={question.main_questions_completed} totalMainQuestions={question.total_main_questions} />
-      <section className="mt-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
-          <p className="eyebrow text-text-muted">
-            {question.question_type === 'FOLLOW_UP' ? `Follow-up · ${question.section_title}` : question.section_title}
-          </p>
-          <div className="flex items-center gap-4">
-            <p className="mono text-text-muted">
-              {question.question_type === 'FOLLOW_UP'
-                ? `TURN ${String(question.turn_number).padStart(2, '0')}`
-                : `QUESTION ${question.main_question_number} / ${question.total_main_questions}`}
-            </p>
-            {clock !== null && <p className="mono tabular-nums" aria-label={`${seconds} seconds remaining`}>{clock}</p>}
-          </div>
+    <main ref={room} className="interview-room" aria-label="AiiN interview room">
+      <header className="interview-header">
+        <div className="interview-brand">
+          <span>AiiN<span aria-hidden="true">.</span></span>
+          <small data-online={online && Boolean(question)}>{!online ? 'Offline' : question ? 'Connected' : loading ? 'Connecting' : 'Interview room'}</small>
         </div>
+        <div className="interview-progress" aria-label="Interview progress">
+          {sections.length > 0 ? <>
+            <p>{completedSections}/{sections.length} sections completed</p>
+            <ol>
+              {sections.map(([category, complete, total]) => (
+                <li key={category} aria-label={`${category.toLowerCase()}, ${complete} of ${total} questions completed`}
+                  aria-current={category === question?.section_category ? 'step' : undefined}
+                  data-complete={complete === total}>
+                  <span style={{ width: `${100 * complete / total}%` }} />
+                </li>
+              ))}
+            </ol>
+          </> : question && <p>Question {question.main_question_number} of {question.total_main_questions}</p>}
+        </div>
+        <div className="interview-clock" role="timer" aria-label={seconds === null ? 'Interview timer' : `${seconds} seconds remaining`}
+          data-low={seconds !== null && seconds < 60}>
+          <Clock3 size={17} aria-hidden="true" />{clock}
+        </div>
+      </header>
 
-        <h1 className="editorial mt-4 text-4xl leading-tight sm:text-5xl">Voice interview</h1>
-        <div className="mt-6 flex flex-wrap items-end gap-4">
-          <label className="text-sm">Speech language<select className="form-control mt-1" value={voice.language} disabled={busy || voice.recording || voice.connecting || voice.finishing || voice.speaking} onChange={(event) => voice.setLanguage(event.target.value as VoiceLanguage)}>
-            <option value="auto">{question.managed_speech ? 'Auto-detect' : 'English (default)'}</option>
-            <option value="en-IN">English (India)</option>
-            <option value="hi-IN">{question.managed_speech ? 'Hindi / English (mixed)' : 'Hindi'}</option>
-          </select></label>
+      <div className="interview-stage">
+        {(!online || fullscreenError || error || (fullscreen && voice.message)) && <div className="interview-notice" role="alert">
+          {!online ? 'Connection lost. Reconnect to continue.' : fullscreenError || error || voice.message}
+        </div>}
+        <div className="interview-presence" data-speaking={voice.speaking && voice.heardQuestion} data-listening={voice.recording}>
+          <div className="interview-orb" aria-hidden="true"><AudioLines size={46} strokeWidth={1.55} /></div>
+          <h1>{!fullscreen ? 'Fullscreen required' : question ? 'AiiN interviewer' : phase}</h1>
+          {fullscreen && question && <p role="status">{phase}</p>}
+          {!fullscreen ? <>
+            <p>{started.current ? 'Return to fullscreen to continue. The interview timer keeps running.' : 'Enter fullscreen to start your voice interview.'}</p>
+            <button className="interview-button interview-primary" disabled={enteringFullscreen} onClick={() => void connectWithAudio()}>
+              <Maximize size={18} aria-hidden="true" /> {started.current ? 'Return to fullscreen' : 'Start in fullscreen'}
+            </button>
+          </> : !question && !loading && <>
+            <button className="interview-button interview-primary" onClick={() => void connectWithAudio()}>
+              <RotateCw size={18} aria-hidden="true" /> Reconnect
+            </button>
+          </>}
         </div>
-        {question.managed_speech && <p className="mt-2 text-sm text-text-secondary">Sarvam processes microphone audio for live transcription.</p>}
-        <p className="mt-5 text-text-secondary" role="status">
-          {voice.speaking ? 'Playing the question…' : voice.connecting ? 'Connecting to your microphone…'
-            : voice.finishing ? 'Finishing the transcript…' : voice.recording ? 'Microphone active. Speak your answer.'
-              : voice.heardQuestion ? 'The microphone is ready when you are.' : 'Play the question to continue.'}
-        </p>
-        <div className="mt-4 flex flex-wrap items-center gap-4">
-          <ReplayButton label={voice.heardQuestion ? 'Replay question' : 'Play question'}
-            onReplay={() => play(question)} disabled={busy || voice.speaking || voice.recording || voice.connecting || voice.finishing} />
-          {voice.recording ? <button className="text-link" disabled={busy} onClick={() => void finishMic()}>Finish speaking</button>
-            : <button className="text-link disabled:opacity-50"
-              disabled={busy || voice.connecting || voice.finishing || !voice.heardQuestion}
-              onClick={() => void voice.startMic(question, draft.current.text)}>{voice.speaking ? 'Interrupt and speak' : 'Start microphone'}</button>}
-        </div>
-        {voice.message && <p className="mt-2 text-sm text-text-secondary" role="status">{voice.message}</p>}
-        <section className="mt-6 rounded-lg border border-border bg-surface p-4" aria-labelledby="answer-transcript">
-          <h2 id="answer-transcript" className="font-medium">Answer transcript</h2>
-          <p className="mt-2 break-words text-sm">
-            {answer}{voice.preview && <span className="text-text-secondary"> {voice.preview}</span>}
-            {!answer && !voice.preview && <span className="text-text-secondary">Your spoken answer will appear here.</span>}
-          </p>
-          {answer && !voice.recording && !voice.connecting && !voice.finishing &&
-            <button type="button" className="text-link mt-3 text-sm" disabled={busy}
-              onClick={() => { if (draft.current.mode) updateAnswer('', draft.current.mode); }}>Clear transcript</button>}
-        </section>
-        {error && <p className="mt-4 rounded-lg border border-border bg-surface px-4 py-3 text-sm" role="alert">{error}</p>}
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap gap-4">
-            <button className="text-link text-sm" disabled={busy || voice.finishing} onClick={connectWithAudio}>Reconnect</button>
-            <button className="text-link text-sm" disabled={busy} onClick={() => void finish()}>Finish interview</button>
+      </div>
+
+      <div className="interview-bottom">
+        {fullscreen && <InterviewCamera microphoneId={voice.microphoneId} onMicrophoneChange={(deviceId) => {
+          voice.setMicrophoneId(deviceId);
+          if (question && voice.waitingForSpeech) void voice.startMic(question, draft.current.text, { automatic: true, deviceId });
+        }}
+          microphoneBusy={micBusy || voice.speaking} deviceSelection={Boolean(question?.managed_speech && navigator.mediaDevices)} />}
+        {fullscreen && question && <section className="interview-captions" aria-labelledby="interviewer-caption-title">
+          <div className="interview-caption-heading">
+            <h2 id="interviewer-caption-title">Interviewer captions</h2>
+            <span>{question.section_title}</span>
           </div>
-          <SubmitButton disabled={busy || voice.connecting || voice.recording || voice.finishing || voice.speaking || !answer.trim()} isSubmitting={busy} onSubmit={() => void submit()} />
-        </div>
-      </section>
+          <div className="interview-caption-text" tabIndex={0}>
+            {question.interviewer_message && <p>{question.interviewer_message}</p>}
+            <p>{question.question}</p>
+          </div>
+          <div className="interview-transcript">
+            {answer || voice.preview ? <details open={voice.recording || undefined}>
+              <summary>Your transcript</summary>
+              <p tabIndex={0}>{answer}{voice.preview && <span> {voice.preview}</span>}</p>
+              {answer && !micBusy && <button className="interview-button" type="button"
+                onClick={() => { if (draft.current.mode) updateAnswer('', draft.current.mode); }}>Clear transcript</button>}
+            </details> : null}
+          </div>
+        </section>}
+      </div>
+
+      <footer className="interview-footer">
+        {fullscreen && question && <details className="interview-settings">
+          <summary className="interview-button"><Settings2 size={17} aria-hidden="true" /> Audio settings</summary>
+          <div>
+            <label htmlFor="interview-language">Speech language</label>
+            <select id="interview-language" value={voice.language} disabled={micBusy || voice.speaking}
+              onChange={(event) => {
+                const speechLanguage = event.target.value as VoiceLanguage;
+                voice.setLanguage(speechLanguage);
+                if (voice.waitingForSpeech) void voice.startMic(question, draft.current.text, { automatic: true, speechLanguage });
+              }}>
+              <option value="auto">{question.managed_speech ? 'Auto-detect' : 'English (default)'}</option>
+              <option value="en-IN">English (India)</option>
+              <option value="hi-IN">{question.managed_speech ? 'Hindi / English (mixed)' : 'Hindi'}</option>
+            </select>
+            {question.managed_speech && <small>Sarvam processes audio while the microphone is active.</small>}
+            <button className="interview-button" disabled={busy || voice.finishing} onClick={() => void connectWithAudio()}>
+              <RotateCw size={16} aria-hidden="true" /> Reconnect
+            </button>
+          </div>
+        </details>}
+        {fullscreen && question && <div className="interview-controls" aria-label="Interview controls">
+          <button className="interview-button" disabled={micBusy || voice.speaking} onClick={() => play(question, draft.current.text)}>
+            <Volume2 size={18} aria-hidden="true" /> {voice.heardQuestion ? 'Replay' : 'Play question'}
+          </button>
+          {voice.recording ? <button className="interview-button interview-primary" disabled={busy}
+            onClick={() => void finishMic()}><MicOff size={18} aria-hidden="true" /> Finish speaking</button>
+            : answer.trim() && !micBusy && !voice.speaking ? <>
+              <button className="interview-button" disabled={!voice.heardQuestion}
+                onClick={() => void voice.startMic(question, draft.current.text)}><Mic size={18} aria-hidden="true" /> Keep speaking</button>
+              <button className="interview-button interview-primary" onClick={() => void submit()}>
+                <Send size={17} aria-hidden="true" /> Send answer
+              </button>
+            </> : !voice.speaking && !voice.waitingForSpeech && <button className="interview-button interview-primary" disabled={micBusy || !voice.heardQuestion}
+              onClick={() => void voice.startMic(question, draft.current.text)}>
+              <Mic size={18} aria-hidden="true" /> Start speaking
+            </button>}
+          <button className="interview-button interview-end" disabled={busy}
+            onClick={() => { if (window.confirm('Finish this interview and submit it for review?')) void finish(); }}>
+            <PhoneOff size={17} aria-hidden="true" /> End interview
+          </button>
+        </div>}
+        <button className="interview-button interview-help" onClick={() => setSupportOpen(true)}>
+          <CircleHelp size={17} aria-hidden="true" /> Help
+        </button>
+      </footer>
+      {supportOpen && <InterviewRoomForm sessionId={sessionId} onClose={() => setSupportOpen(false)} />}
     </main>
   );
 }

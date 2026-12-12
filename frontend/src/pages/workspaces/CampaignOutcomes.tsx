@@ -76,23 +76,23 @@ export default function CampaignOutcomes({ endpoint, userId, studentLabel, focus
           </section>)}
         {Boolean(data.breakdown.comparison.length) && <section className="overflow-x-auto rounded-lg border border-border p-4 lg:col-span-2">
           <h4 className="font-semibold">Student improvement across rounds</h4>
-          <table className="mt-2 w-full text-left text-sm">
+          <div className="table-region mt-2" role="region" aria-label="Student improvement across rounds" tabIndex={0}><table className="data-table min-w-[28rem] text-sm">
             <thead><tr><th scope="col">Student</th><th scope="col">First</th><th scope="col">Latest</th><th scope="col">Change</th><th scope="col">Rounds scored</th></tr></thead>
             <tbody>{data.breakdown.comparison.map((row) => <tr className="border-t border-border" key={row.student_id}>
               <th scope="row" className="py-2 font-medium">{row.student_name || studentLabel(row.student_id)}</th>
               <td>{row.first_score}</td><td>{row.latest_score}</td><td>{row.change > 0 ? '+' : ''}{row.change} pts</td><td>{row.rounds_scored}</td>
             </tr>)}</tbody>
-          </table>
+          </table></div>
         </section>}
         {Boolean(data.breakdown.students?.length) && <details className="rounded-lg border border-border p-4 lg:col-span-2">
           <summary className="cursor-pointer font-semibold">Compare student scores</summary>
-          <table className="mt-2 w-full text-left text-sm">
+          <div className="table-region mt-2" role="region" aria-label="Compare student scores" tabIndex={0}><table className="data-table text-sm">
             <thead><tr><th scope="col">Student</th><th scope="col">Average / 100</th><th scope="col">Shared scores</th></tr></thead>
             <tbody>{data.breakdown.students.map((row) => <tr className="border-t border-border" key={row.student_id}>
               <th scope="row" className="py-2 font-medium">{row.student_name || studentLabel(row.student_id)}</th>
               <td>{row.average_score}</td><td>{row.count}</td>
             </tr>)}</tbody>
-          </table>
+          </table></div>
         </details>}
       </div>}
       {focusedAttempt && <button className="text-link" onClick={() => { setOffset(0); clearFocus(); }}>Show all attempts</button>}

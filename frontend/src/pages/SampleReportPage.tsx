@@ -95,7 +95,7 @@ const answers = [
 
 export default function SampleReportPage() {
   return (
-    <main className="mx-auto min-h-screen max-w-4xl px-5 pb-20 pt-28 sm:px-8">
+    <main className="reading-page mx-auto min-h-dvh max-w-4xl">
       <Link className="text-link text-sm" to="/">← Back to AiiN</Link>
 
       <header className="mt-7 border-b border-border pb-8">

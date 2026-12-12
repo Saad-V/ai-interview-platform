@@ -31,7 +31,7 @@ export default function RoundInvitationPage() {
     mutationFn: () => api.post('/student/rounds/verify', { token }),
   });
   const round = details.data;
-  return <main className="mx-auto max-w-2xl px-5 pb-16 pt-28">
+  return <main className="reading-page mx-auto max-w-2xl">
     <section className="card space-y-5 p-6 sm:p-8">
       <h1 className="editorial text-4xl">Your interview invitation</h1>
       {!token && <p>Open the interview link from your invitation email.</p>}

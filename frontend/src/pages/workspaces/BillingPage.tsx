@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Download, RefreshCw } from 'lucide-react';
 import api from '../../services/api';
 import { buttonClass, downloadDocument, fieldClass, useWorkspaceContext } from '../../services/workspace';
 import { ActionError } from './WorkspaceLayout';
@@ -68,6 +69,12 @@ export default function BillingPage() {
     queryFn: async ({ signal }) => (await api.get<Dashboard>(endpoint, { signal, params: { period } })).data,
     refetchInterval: (query) => query.state.data?.checkouts.some((row) => openPaymentStatuses.includes(row.status)) ? 7000 : false,
   });
+  const billingMode = dashboard.data?.mode;
+  useEffect(() => {
+    if (org?.id && billingMode) {
+      void queryClient.invalidateQueries({ queryKey: ['organization-onboarding', user_id, org.id] });
+    }
+  }, [billingMode, org?.id, queryClient, user_id]);
   const purchase = useMutation({
     mutationFn: async (value: {offer_id?: string; invoice_id?: string; renewal_of_id?: string; checkout?: Checkout}) => {
       const checkout = value.checkout ?? (await api.post<Checkout>(`${endpoint}/checkouts`, {
@@ -135,7 +142,9 @@ export default function BillingPage() {
     <Link className="text-link" to={`/organization/${org.slug}`}>← {org.name}</Link>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="editorial text-4xl">Billing and usage</h1>
-      <button className="text-link" onClick={() => void dashboard.refetch()}>Refresh billing</button>
+      <button className="secondary-action" onClick={() => void dashboard.refetch()} disabled={dashboard.isFetching}>
+        <RefreshCw size={16} aria-hidden="true" /> Refresh billing
+      </button>
     </div>
     <ActionError error={dashboard.error ?? purchase.error ?? refreshPayment.error ?? renewal.error ?? exportFile.error} />
     {notice && <p role="status">{notice}</p>}
@@ -151,11 +160,11 @@ export default function BillingPage() {
             onChange={(event) => setSearch(event.target.value ? {period: event.target.value} : {})} /></label>
         </div>
         <p>{data.suspended ? 'Billing suspended' : data.mode ? `Mode: ${data.mode === 'payg' ? 'Pay as you go' : 'Interview credits'}` : 'Buy a plan or recharge to activate interview billing.'}</p>
-        <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-          <div><dt>Credits available now</dt><dd>{data.credits_available}</dd></div>
-          <div><dt>Credits used</dt><dd>{data.credits_consumed}</dd></div>
-          <div><dt>Accrued usage</dt><dd>{money(data.accrued_paise)}</dd></div>
-          <div><dt>Reserved spending</dt><dd>{money(data.reserved_paise)}</dd>
+        <dl className="billing-metrics grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+          <div className="metric-cell"><dt>Credits available now</dt><dd>{data.credits_available}</dd></div>
+          <div className="metric-cell"><dt>Credits used</dt><dd>{data.credits_consumed}</dd></div>
+          <div className="metric-cell"><dt>Accrued usage</dt><dd>{money(data.accrued_paise)}</dd></div>
+          <div className="metric-cell"><dt>Reserved spending</dt><dd>{money(data.reserved_paise)}</dd>
             {data.scheduled_reserved_paise > 0 && <dd className="text-sm text-text-secondary">
               {money(data.scheduled_reserved_paise)} held for scheduled rounds
             </dd>}
@@ -177,42 +186,44 @@ export default function BillingPage() {
         <p className="text-sm">{data.completed_campaign_attempts} of {data.campaign_attempts} campaign attempts completed</p>
         {Object.entries(data.provider_units).map(([unit, value]) => <p className="text-sm" key={unit}>{unit.replaceAll('_', ' ')} · {value.toLocaleString()}</p>)}
         <div className="flex flex-wrap gap-4">
-          <button className="text-link" onClick={() => exportFile.mutate({period: data.period, report: 'statement'})}>Download statement CSV</button>
-          <button className="text-link" onClick={() => exportFile.mutate({period: data.period, report: 'usage'})}>Download detailed usage CSV</button>
+          <button className="secondary-action" onClick={() => exportFile.mutate({period: data.period, report: 'statement'})}><Download size={16} aria-hidden="true" /> Download statement CSV</button>
+          <button className="secondary-action" onClick={() => exportFile.mutate({period: data.period, report: 'usage'})}><Download size={16} aria-hidden="true" /> Download detailed usage CSV</button>
         </div>
       </section>
-      <section className="card space-y-3 p-5">
-        <h2 className="text-xl font-semibold">Subscription terms</h2>
-        <p className="text-sm text-text-secondary">Prepaid plans renew when an owner pays for the next term. Credits expire with each term.</p>
-        {data.subscriptions.length === 0 && <p className="text-sm">No subscription terms yet.</p>}
-        <ul className="divide-y divide-border">{data.subscriptions.map((term) => <li key={term.id} className="flex flex-wrap justify-between gap-3 py-3">
-          <div>
-            <p className="font-medium">{term.plan.name} <span className="font-normal capitalize">· {term.status.replaceAll('_', ' ')}</span></p>
-            <p className="text-sm">{term.plan.credits} credits · {money(term.plan.price_paise)}</p>
-            {term.starts_at && term.expires_at && <p className="text-sm">{new Date(term.starts_at).toLocaleDateString('en-IN')} to {new Date(term.expires_at).toLocaleDateString('en-IN')}</p>}
-            {term.renewal_id && <p className="text-sm">Renewal checkout exists.</p>}
-            {term.cancel_at_term_end && <p className="text-sm">Renewal stopped at term end.</p>}
-          </div>
-          {org.role === 'owner' && <div className="flex flex-wrap items-center gap-3">
-            {term.can_renew && <button className={buttonClass} disabled={purchase.isPending} onClick={() => purchase.mutate({renewal_of_id: term.id})}>
-              Renew for {money(term.renewal_price_paise ?? term.plan.price_paise)}
-            </button>}
-            {!term.renewal_id && ['active', 'expired'].includes(term.status) && <button className="text-link text-sm" disabled={renewal.isPending}
-              onClick={() => renewal.mutate(term)}>{term.cancel_at_term_end ? 'Allow renewal' : 'Stop renewal'}</button>}
-          </div>}
-        </li>)}</ul>
-      </section>
-      <section className="card p-5">
-        <h2 className="text-xl font-semibold">Available plans and recharges</h2>
-        <ul className="divide-y divide-border">
-          {data.offers.map((offer) => <li key={offer.id} className="flex flex-wrap justify-between gap-3 py-3">
-            <div>{offer.name}<p className="text-sm">{offer.credits} interview credits · {offer.months === 1 ? 'Monthly subscription' : offer.months ? `${offer.months}-month subscription` : 'Credit recharge'} · {money(offer.price_paise)}</p></div>
-            {org.role === 'owner' && <button className={buttonClass} disabled={purchase.isPending} onClick={() => purchase.mutate({offer_id: offer.id})}>{offer.months ? 'Buy plan' : 'Buy recharge'}</button>}
-          </li>)}
-          {data.offers.length === 0 && <li className="py-3">No packages available.</li>}
-        </ul>
-      </section>
-      <section className="card p-5">
+      <div className="split-section">
+        <section className="section-rule space-y-3">
+          <h2 className="text-xl font-semibold">Subscription terms</h2>
+          <p className="text-sm text-text-secondary">Prepaid plans renew when an owner pays for the next term. Credits expire with each term.</p>
+          {data.subscriptions.length === 0 && <p className="text-sm">No subscription terms yet.</p>}
+          <ul className="divide-y divide-border">{data.subscriptions.map((term) => <li key={term.id} className="flex flex-wrap justify-between gap-3 py-3">
+            <div>
+              <p className="font-medium">{term.plan.name} <span className="font-normal capitalize">· {term.status.replaceAll('_', ' ')}</span></p>
+              <p className="text-sm">{term.plan.credits} credits · {money(term.plan.price_paise)}</p>
+              {term.starts_at && term.expires_at && <p className="text-sm">{new Date(term.starts_at).toLocaleDateString('en-IN')} to {new Date(term.expires_at).toLocaleDateString('en-IN')}</p>}
+              {term.renewal_id && <p className="text-sm">Renewal checkout exists.</p>}
+              {term.cancel_at_term_end && <p className="text-sm">Renewal stopped at term end.</p>}
+            </div>
+            {org.role === 'owner' && <div className="flex flex-wrap items-center gap-3">
+              {term.can_renew && <button className={buttonClass} disabled={purchase.isPending} onClick={() => purchase.mutate({renewal_of_id: term.id})}>
+                Renew for {money(term.renewal_price_paise ?? term.plan.price_paise)}
+              </button>}
+              {!term.renewal_id && ['active', 'expired'].includes(term.status) && <button className="text-link text-sm" disabled={renewal.isPending}
+                onClick={() => renewal.mutate(term)}>{term.cancel_at_term_end ? 'Allow renewal' : 'Stop renewal'}</button>}
+            </div>}
+          </li>)}</ul>
+        </section>
+        <section className="section-rule">
+          <h2 className="text-xl font-semibold">Available plans and recharges</h2>
+          <ul className="divide-y divide-border">
+            {data.offers.map((offer) => <li key={offer.id} className="flex flex-wrap justify-between gap-3 py-3">
+              <div>{offer.name}<p className="text-sm">{offer.credits} interview credits · {offer.months === 1 ? 'Monthly subscription' : offer.months ? `${offer.months}-month subscription` : 'Credit recharge'} · {money(offer.price_paise)}</p></div>
+              {org.role === 'owner' && <button className={buttonClass} disabled={purchase.isPending} onClick={() => purchase.mutate({offer_id: offer.id})}>{offer.months ? 'Buy plan' : 'Buy recharge'}</button>}
+            </li>)}
+            {data.offers.length === 0 && <li className="py-3">No packages available.</li>}
+          </ul>
+        </section>
+      </div>
+      <section className="section-rule">
         <h2 className="text-xl font-semibold">Monthly statements and invoices</h2>
         <ul className="divide-y divide-border">
           {data.invoices.map((invoice) => <li key={invoice.id} className="flex flex-wrap justify-between gap-3 py-3">

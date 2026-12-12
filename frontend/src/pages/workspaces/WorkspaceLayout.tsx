@@ -1,18 +1,18 @@
 import { Suspense, useEffect, useId, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { matchPath, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { errorMessage, useWorkspaceAccess, useWorkspaceContext, type Access } from '../../services/workspace';
 import WorkspaceSidebar from './WorkspaceSidebar';
 
 export function ActionError({ error }: { error: unknown }) {
-  return error ? <p className="text-sm text-danger" role="alert">{errorMessage(error)}</p> : null;
+  return error ? <p className="action-error" role="alert">{errorMessage(error)}</p> : null;
 }
 
 export function Metrics({ values }: { values: Record<string, number> }) {
   return (
-    <dl className="grid grid-cols-2 gap-4 md:grid-cols-4">
+    <dl className="grid grid-cols-2 gap-x-5 gap-y-4 md:grid-cols-4 lg:gap-x-7">
       {Object.entries(values).map(([label, value]) => (
-        <div className="card p-5" key={label}>
+        <div className="metric-cell" key={label}>
           <dt className="text-sm text-text-secondary">{label}</dt>
           <dd className="mt-2 text-3xl font-semibold tabular-nums">{value.toLocaleString()}</dd>
         </div>
@@ -38,8 +38,30 @@ export default function WorkspaceLayout() {
   const access = useWorkspaceAccess();
   const { pathname } = useLocation();
   const dialog = useRef<HTMLDialogElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const menuOpenedAt = useRef(pathname);
+  const previousPath = useRef(pathname);
   const dialogId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [checklistPreferences, setChecklistPreferences] = useState<Record<string, boolean>>({});
+  const organizationSlug = matchPath('/organization/:slug/*', pathname)?.params.slug;
+  const organization = access.data?.organizations.find((item) => item.slug === organizationSlug && item.role !== 'student');
+  const preferenceKey = access.data && organization ? `aiin:setup-dismissed:${access.data.user_id}:${organization.id}` : '';
+  let checklistDismissed = checklistPreferences[preferenceKey];
+  if (preferenceKey && checklistDismissed === undefined) {
+    try { checklistDismissed = localStorage.getItem(preferenceKey) === 'true'; } catch { checklistDismissed = false; }
+  }
+
+  function setChecklistDismissed(dismissed: boolean) {
+    if (!preferenceKey) return;
+    setChecklistPreferences((preferences) => ({ ...preferences, [preferenceKey]: dismissed }));
+    try {
+      if (dismissed) localStorage.setItem(preferenceKey, 'true');
+      else localStorage.removeItem(preferenceKey);
+    } catch { /* The preference still applies while this page is open. */ }
+  }
+
   const isHistory = pathname === '/sessions' || pathname.startsWith('/sessions/');
 
   useEffect(() => {
@@ -53,17 +75,22 @@ export default function WorkspaceLayout() {
 
   useEffect(() => {
     if (dialog.current?.open) dialog.current.close();
+    if (previousPath.current === pathname) return;
+    previousPath.current = pathname;
+    const frame = window.requestAnimationFrame(() => content.current?.focus({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
   }, [pathname]);
 
   return (
-    <div className="min-h-dvh pt-[68px] lg:grid lg:grid-cols-[16rem_minmax(0,1fr)]">
-      <a href="#workspace-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-md focus:bg-background focus:px-3 focus:py-2">Skip to content</a>
-      <aside className="hidden border-r border-border bg-surface lg:sticky lg:top-[68px] lg:block lg:h-[calc(100dvh-68px)] lg:self-start lg:overflow-y-auto">
-        <WorkspaceSidebar access={access.data} />
+    <div className="workspace-frame min-h-dvh lg:grid lg:grid-cols-[15.5rem_minmax(0,1fr)]">
+      <a href="#workspace-content" className="skip-link">Skip to content</a>
+      <aside className="hidden border-r border-border bg-surface lg:sticky lg:top-[var(--nav-height)] lg:block lg:h-[calc(100dvh-var(--nav-height))] lg:self-start lg:overflow-y-auto">
+        <WorkspaceSidebar access={access.data} checklistDismissed={Boolean(checklistDismissed)} onChecklistDismissedChange={setChecklistDismissed} />
       </aside>
-      <div className="sticky top-[68px] z-30 flex min-h-14 items-center gap-3 border-b border-border bg-background px-4 lg:hidden">
-        <button type="button" className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium hover:bg-surface"
+      <div className="sticky top-[var(--nav-height)] z-30 flex min-h-14 items-center gap-3 border-b border-border bg-background px-4 lg:hidden">
+        <button ref={menuTrigger} type="button" className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-2 text-sm font-semibold hover:bg-primary-muted"
           aria-controls={dialogId} aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => {
+            menuOpenedAt.current = pathname;
             dialog.current?.showModal();
             setMenuOpen(true);
           }}>
@@ -72,21 +99,27 @@ export default function WorkspaceLayout() {
         <p className="truncate text-sm font-medium text-text-secondary">{workspaceLocationLabel(pathname, access.data)}</p>
       </div>
       <dialog ref={dialog} id={dialogId} aria-label="Workspace menu"
-        className="fixed inset-y-0 left-0 right-auto m-0 h-dvh max-h-none w-80 max-w-[90vw] overflow-y-auto overscroll-contain border-r border-border bg-background p-0 text-text-primary shadow-xl backdrop:bg-black/40"
-        onClose={() => setMenuOpen(false)} onClick={(event) => {
+        className="dialog-panel fixed inset-y-0 left-0 right-auto m-0 h-dvh max-h-none w-80 max-w-[90vw] overflow-y-auto overscroll-contain border-r border-border bg-background p-0 text-text-primary backdrop:bg-black/45"
+        onClose={() => {
+          setMenuOpen(false);
+          if (menuOpenedAt.current === pathname && menuTrigger.current?.offsetParent) {
+            menuTrigger.current.focus({ preventScroll: true });
+          }
+        }} onClick={(event) => {
           if (event.target === event.currentTarget) event.currentTarget.close();
         }}>
         <div className="min-h-full">
           <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-background px-4 py-2">
             <p className="font-semibold">Workspace menu</p>
-            <button type="button" aria-label="Close menu" className="grid size-10 place-items-center rounded-md hover:bg-surface" onClick={() => dialog.current?.close()}>
+            <button type="button" aria-label="Close menu" className="icon-control" onClick={() => dialog.current?.close()}>
               <X size={20} aria-hidden="true" />
             </button>
           </div>
-          <WorkspaceSidebar access={access.data} onNavigate={() => dialog.current?.close()} />
+          <WorkspaceSidebar access={access.data} onNavigate={() => dialog.current?.close()}
+            checklistDismissed={Boolean(checklistDismissed)} onChecklistDismissedChange={setChecklistDismissed} />
         </div>
       </dialog>
-      <main id="workspace-content" tabIndex={-1} className="mx-auto w-full min-w-0 max-w-6xl px-4 pb-16 pt-6 outline-none sm:px-7 lg:px-9 lg:pt-9">
+      <main ref={content} id="workspace-content" tabIndex={-1} className="workspace-main mx-auto w-full min-w-0 max-w-7xl">
         {!isHistory && access.isPending && <p className="text-sm" role="status">Loading workspaces…</p>}
         {access.error && <div className="mb-5 space-y-2">
           <ActionError error={access.error} />

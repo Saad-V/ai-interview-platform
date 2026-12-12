@@ -17,6 +17,9 @@ type InterviewCompletion = {
 };
 
 export const interviewService = {
+  submitSupportIssue: async (sessionId: string, data: FormData) =>
+    (await api.post<{ reference: string }>(`/interview-sessions/${sessionId}/support`, data)).data,
+
   getCompletion: async (sessionId: string): Promise<InterviewCompletion> =>
     (await api.get<InterviewCompletion>(`/interview-sessions/${sessionId}/completion`)).data,
 

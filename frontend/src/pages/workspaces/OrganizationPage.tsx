@@ -13,7 +13,6 @@ type Stats = { total_students: number; active_students: number; interviews: numb
 type Member = { user_id: string; role: Role; active: boolean; email: string; display_name: string | null };
 type TeamInvitation = { id: string; email: string; role: Role; state: string; delivery: string; expires_at: string };
 type Team = { members: Member[]; invitations: TeamInvitation[]; email_configured: boolean };
-type Progress = { roster: boolean; team: boolean; billing: boolean; program: boolean };
 
 const roleLabels: Record<Role, string> = {
   owner: 'Owner', administrator: 'Administrator', coordinator: 'Placement coordinator',
@@ -34,9 +33,9 @@ export default function OrganizationPage({ section = 'overview' }: { section?: S
     {section !== 'overview' && <Link to={base} className="text-link text-sm">← {org.name}</Link>}
     <h1 className="editorial text-4xl sm:text-5xl">{section === 'overview' ? org.name
       : { students: 'Students and cohorts', team: 'Team and settings', settings: 'Organization settings', reports: 'Results and reports' }[section]}</h1>
-    {section === 'students' && <nav className="flex flex-wrap gap-4 text-sm" aria-label="Student tools">
-      <Link className="text-link" to={`${base}/cohorts`}>Cohorts</Link>
-      <Link className="text-link" to={`${base}/imports`}>Import students</Link>
+    {section === 'students' && <nav className="flex flex-wrap gap-2" aria-label="Student tools">
+      <Link className="secondary-action" to={`${base}/cohorts`}>Cohorts</Link>
+      <Link className="secondary-action" to={`${base}/imports`}>Import students</Link>
     </nav>}
     {section === 'team' && org.role === 'owner' && <Link className="text-link text-sm" to={`${base}/settings`}>Organization settings</Link>}
     {section === 'settings' && <Link className="text-link text-sm" to={`${base}/team`}>Team members</Link>}
@@ -49,37 +48,14 @@ export default function OrganizationPage({ section = 'overview' }: { section?: S
 }
 
 function Overview({ org, userId }: { org: Workspace; userId: string }) {
-  const base = `/organization/${org.slug}`;
   const endpoint = `/organizations/${org.id}`;
-  const progress = useQuery({
-    queryKey: ['organization-onboarding', userId, org.id],
-    queryFn: async ({ signal }) => (await api.get<Progress>(`${endpoint}/onboarding`, { signal })).data,
-  });
   const dashboard = useQuery({
     queryKey: ['organization-dashboard', userId, org.id],
     queryFn: async ({ signal }) => (await api.get<Stats>(`${endpoint}/dashboard`, { signal })).data,
   });
-  const tasks = [
-    { label: 'Organization registered', complete: true },
-    { label: 'Add students to the roster', complete: progress.data?.roster, to: org.can_manage_members || org.role === 'coordinator' ? 'students' : undefined },
-    { label: 'Invite organization staff', complete: progress.data?.team, to: org.can_manage_members ? 'team' : undefined },
-    { label: 'Configure billing', complete: progress.data?.billing, to: org.can_manage_members ? 'billing' : undefined },
-    { label: 'Create your first interview program', complete: progress.data?.program, to: org.role !== 'viewer' ? 'campaigns' : undefined },
-  ];
   return <>
     <ActionError error={dashboard.error} />
     <OrganizationOperations org={org} userId={userId} totalStudents={dashboard.data?.total_students} />
-    {progress.data && tasks.some((task) => !task.complete && task.to) && <details className="card space-y-4 p-5 sm:p-6">
-      <summary className="cursor-pointer text-lg font-semibold">Organization setup checklist</summary>
-      <ActionError error={progress.error} />
-      {progress.isPending && <p role="status" className="text-sm">Loading setup progress…</p>}
-      {progress.data && <ul className="divide-y divide-border">
-        {tasks.map(({ label, complete, to }) => <li key={label} className="flex flex-wrap items-center justify-between gap-2 py-3">
-          {to ? <Link className="text-link font-medium" to={`${base}/${to}`}>{label}</Link> : <span>{label}</span>}
-          <span className="text-sm text-text-secondary">{complete ? 'Complete' : 'To do'}</span>
-        </li>)}
-      </ul>}
-    </details>}
   </>;
 }
 

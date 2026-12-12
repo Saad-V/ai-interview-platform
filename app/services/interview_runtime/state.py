@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from collections import Counter
 from typing import Any
 
 from app.schemas.interview_runtime_schema import QuestionResponse
 from app.core.config import settings
+from app.core.interview_design import SECTION_WEIGHTS, section_question_counts
 
 RUNTIME_STATE_VERSION = 1
 
@@ -34,18 +36,24 @@ def create_initial_runtime_state(question_bank: list[dict[str, Any]]) -> dict[st
         "follow_up_count": 0,
         "asked_followups": [],
         "total_main_questions": len(question_bank),
+        "section_totals": dict(Counter(row["section_category"] for row in question_bank if "section_category" in row)),
     }
 
 
 def question_response(state: dict[str, Any], *, action: str, duration_minutes: int | None = None) -> QuestionResponse:
     current = state["current_question"]
+    completed = state["completed_main_question_ids"]
+    totals = state.get("section_totals")
+    if totals is None and state["total_main_questions"] >= len(SECTION_WEIGHTS):
+        totals = section_question_counts(state["total_main_questions"])
+    by_section = Counter(question_id.rpartition("-")[0] for question_id in completed)
     return QuestionResponse(
         turn_number=state["turn_number"],
         section_title=current["section_title"],
         question=current["question"],
         question_type=current["question_type"],
         main_question_number=current["main_question_number"],
-        main_questions_completed=len(state["completed_main_question_ids"]),
+        main_questions_completed=len(completed),
         total_main_questions=state["total_main_questions"],
         action=action,
         interviewer_message=current.get("interviewer_message", ""),
@@ -53,6 +61,8 @@ def question_response(state: dict[str, Any], *, action: str, duration_minutes: i
         runtime_version=state["version"],
         deadline_at=started_at(state) + timedelta(minutes=duration_minutes) if duration_minutes is not None else None,
         managed_speech=bool(settings.sarvam_speech_enabled and settings.sarvam_api_key),
+        section_category=current.get("section_category"),
+        sections=[(category, by_section[category], total) for category, total in (totals or {}).items()],
     )
 
 

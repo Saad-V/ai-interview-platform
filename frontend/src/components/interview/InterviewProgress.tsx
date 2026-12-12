@@ -1,5 +1,3 @@
-import { motion } from "framer-motion";
-
 interface InterviewProgressProps {
   mainQuestionsCompleted: number;
   totalMainQuestions: number;
@@ -15,15 +13,12 @@ export default function InterviewProgress({
 
   return (
     <div
+      role="progressbar"
       aria-label={`${mainQuestionsCompleted} of ${totalMainQuestions} main questions completed`}
-      className="fixed left-0 right-0 top-[68px] z-40 h-px bg-border"
+      aria-valuenow={progress}
+      className="fixed left-0 right-0 top-[var(--nav-height)] z-40 h-0.5 bg-border"
     >
-      <motion.div
-        className="h-full bg-primary"
-        initial={{ width: "0%" }}
-        animate={{ width: `${progress}%` }}
-        transition={{ duration: 0.4 }}
-      />
+      <div className="interview-progress-fill h-full origin-left bg-primary" style={{ transform: `scaleX(${progress / 100})` }} />
     </div>
   );
 }

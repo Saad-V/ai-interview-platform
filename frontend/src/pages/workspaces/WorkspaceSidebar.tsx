@@ -1,9 +1,10 @@
 import {
-  Building2, ClipboardList, CreditCard, FileText, FolderOpen, GraduationCap, History, LayoutGrid,
+  ArrowLeftRight, Building2, ClipboardList, CreditCard, FileText, FolderOpen, GraduationCap, History, LayoutGrid,
   Shield, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { fieldClass, type Access, type Workspace } from '../../services/workspace';
+import { Link, matchPath, useLocation } from 'react-router-dom';
+import { type Access, type Workspace } from '../../services/workspace';
+import OrganizationSetupChecklist from './OrganizationSetupChecklist';
 
 type NavigationLink = { to: string; label: string; icon: LucideIcon; end?: boolean; related?: string[] };
 const platformLinks: NavigationLink[] = [
@@ -43,44 +44,44 @@ function studentLinks(org?: Workspace): NavigationLink[] {
   ];
 }
 
-export default function WorkspaceSidebar({ access, onNavigate }: { access?: Access; onNavigate?: () => void }) {
+export default function WorkspaceSidebar({ access, onNavigate, checklistDismissed, onChecklistDismissedChange }: {
+  access?: Access; onNavigate?: () => void; checklistDismissed: boolean; onChecklistDismissedChange: (dismissed: boolean) => void;
+}) {
   const { pathname } = useLocation();
-  const navigate = useNavigate();
   const [, area, slug] = pathname.split('/');
   const staff = access?.organizations.filter((org) => org.role !== 'student') ?? [];
   const students = access?.organizations.filter((org) => org.role === 'student') ?? [];
   const organization = staff.find((org) => org.slug === slug);
   const student = students.find((org) => org.slug === slug) ?? students[0];
-  const studentBase = student ? `/student/${student.slug}` : '/student';
   const platform = area === 'platform' && access?.platform_admin;
-  const current = platform ? '/platform/overview' : area === 'organization' && organization
-    ? `/organization/${organization.slug}` : studentBase;
-  const links = platform ? platformLinks : area === 'organization' && organization
+  const canSwitch = Boolean(access?.platform_admin || (access?.organizations.length ?? 0) > 1);
+  const inDirectory = area === 'workspaces';
+  const context = inDirectory ? 'Workspaces' : platform ? 'Platform administration'
+    : area === 'organization' && organization ? organization.name : student?.name ?? 'Student portal';
+  const links = inDirectory ? [] : platform ? platformLinks : area === 'organization' && organization
     ? organizationLinks(organization) : studentLinks(student);
-  const destinations = [
-    ...(access?.platform_admin ? [{ to: '/platform/overview', label: 'Platform administration' }] : []),
-    ...staff.map((org) => ({ to: `/organization/${org.slug}`, label: org.name })),
-    ...students.map((org) => ({ to: `/student/${org.slug}`, label: `${org.name} · Student` })),
-    ...(!students.length && (!staff.length && !access?.platform_admin || area === 'student' || area === 'sessions')
-      ? [{ to: '/student', label: 'Student portal' }] : []),
-  ];
-  return <nav aria-label="Portal navigation" className="space-y-4 px-3 pb-6 pt-4">
-    {destinations.length > 1 ? <label className="block text-sm font-medium">Switch organization or portal
-      <select className={`${fieldClass} mt-1`} value={current} onChange={(event) => {
-        navigate(event.target.value);
-        onNavigate?.();
-      }}>
-        {destinations.map(({ to, label }) => <option key={to} value={to}>{label}</option>)}
-      </select>
-    </label> : <p className="px-3 text-sm font-semibold">{destinations[0]?.label}</p>}
+  return <nav aria-label="Portal navigation" className="space-y-5 px-4 pb-6 pt-6">
+    <div className="space-y-2">
+      <p className="px-3 font-semibold [overflow-wrap:anywhere]">{context}</p>
+      {canSwitch && !inDirectory && <Link className="secondary-action w-full" to="/workspaces/switch"
+        state={{ from: pathname }} onClick={onNavigate}>
+        <ArrowLeftRight size={17} aria-hidden="true" /> Switch workspace
+      </Link>}
+    </div>
     <ul className="space-y-1">
-      {links.map(({ to, label, icon: Icon, end, related }) => <li key={to}>
-        <NavLink to={to} end={end} onClick={onNavigate} className={({ isActive }) =>
-          `flex min-h-10 items-center gap-3 rounded-md px-3 py-2 text-sm no-underline ${isActive || related?.some((path) => pathname === path || pathname.startsWith(path + '/'))
-            ? 'bg-neutral-900 font-semibold !text-white' : 'text-text-secondary hover:bg-neutral-100'}`}>
-          <Icon size={17} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{label}
-        </NavLink>
-      </li>)}
+      {links.map(({ to, label, icon: Icon, end, related }) => {
+        const active = matchPath({ path: to, end: end ?? false }, pathname)
+          || related?.some((path) => matchPath({ path, end: false }, pathname));
+        return <li key={to}>
+          <Link to={to} onClick={onNavigate} aria-current={active ? pathname === to ? 'page' : 'location' : undefined}
+            className={`workspace-row flex min-h-11 items-center gap-3 rounded-md border-l-2 px-3 py-2 text-sm no-underline ${active
+              ? 'border-primary bg-primary-muted font-semibold text-text-primary' : 'border-transparent text-text-secondary'}`}>
+            <Icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{label}
+          </Link>
+        </li>;
+      })}
     </ul>
+    {area === 'organization' && organization && access && <OrganizationSetupChecklist key={`${access.user_id}:${organization.id}`}
+      org={organization} userId={access.user_id} dismissed={checklistDismissed} onDismissedChange={onChecklistDismissedChange} onNavigate={onNavigate} />}
   </nav>;
 }

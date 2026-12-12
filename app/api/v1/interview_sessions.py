@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,6 +13,7 @@ from app.models.report import Report
 from app.models.user import User
 from app.models.interview_session import InterviewSession
 from app.services.usage_meter import session_scope, track_usage
+from app.services.interview_room_submissions import save_support_issue
 from app.services.organization_access import INVITATION_REQUIRED, can_start_personal_interview
 from app.schemas.interview_runtime_schema import (
     SubmitAnswerRequest,
@@ -170,6 +171,15 @@ def submit_answer(
     with track_usage(session_scope(db, interview, "live_answer")):
         metadata = {"request": submit_answer_request} if submit_answer_request.submission_id is not None else {}
         return submit_answer_service(db=db, interview_session_id=session_id, answer=submit_answer_request.answer, **metadata)
+
+
+@router.post("/{session_id}/support", status_code=status.HTTP_201_CREATED)
+def submit_interview_issue(
+    interview: InterviewSession = Depends(require_owned_interview_session),
+    issue: str = Form(...),
+    screenshot: UploadFile | None = File(None),
+):
+    return save_support_issue(interview, issue=issue, attachment=screenshot)
 
 
 @router.post("/{session_id}/finish", status_code=status.HTTP_204_NO_CONTENT)

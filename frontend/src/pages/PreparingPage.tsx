@@ -86,7 +86,7 @@ export default function PreparingPage() {
 
   if (error) {
     return (
-      <div className="min-h-screen pb-12 px-8 flex items-center justify-center" style={{ paddingTop: '140px' }}>
+      <main className="reading-page flex min-h-dvh items-center justify-center">
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -95,7 +95,7 @@ export default function PreparingPage() {
           <div className="w-14 h-14 rounded-full bg-danger/10 border border-danger/20 flex items-center justify-center mx-auto mb-6">
             <AlertCircle className="w-7 h-7 text-danger" />
           </div>
-          <h2 className="text-xl font-bold mb-2">Preparation Failed</h2>
+          <h1 className="text-xl font-bold mb-2">Preparation Failed</h1>
           <p className="text-text-secondary text-sm mb-6">{error}</p>
           <button
             onClick={handleStart}
@@ -104,12 +104,12 @@ export default function PreparingPage() {
             Retry preparation
           </button>
         </motion.div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="min-h-screen px-5 pb-12 pt-28 flex items-center justify-center">
+    <main className="reading-page flex min-h-dvh items-center justify-center">
       <div className="max-w-lg w-full">
         {/* Header */}
         <motion.div
@@ -153,6 +153,6 @@ export default function PreparingPage() {
           <StepProgress steps={PREPARATION_STEPS} currentStep={currentStep} />
         )}
       </div>
-    </div>
+    </main>
   );
 }

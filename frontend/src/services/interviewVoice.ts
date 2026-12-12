@@ -1,5 +1,5 @@
 import api from './api';
-import pcmWorkletUrl from '../worklets/interview-pcm.js?url&no-inline';
+import type { InterviewMicrophone } from './interviewMicrophone';
 
 export type VoiceLanguage = 'auto' | 'en-IN' | 'hi-IN';
 type VoiceOptions = {
@@ -11,6 +11,7 @@ type VoiceOptions = {
 
 export async function startManagedTranscription(
   options: VoiceOptions,
+  microphone: InterviewMicrophone,
   onTranscript: (text: string, final: boolean) => void,
   onError: (message: string) => void,
   onEnded: () => void,
@@ -19,12 +20,7 @@ export async function startManagedTranscription(
   const { data } = await api.post<{ ticket: string }>(
     `/interview-sessions/${sessionId}/voice-ticket`, { runtime_version: version, language }, { signal },
   );
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  });
-  let context: AudioContext | undefined;
   let socket: WebSocket | undefined;
-  let node: AudioWorkletNode | undefined;
   let completed = false;
   let ready = false;
   let ending = false;
@@ -32,15 +28,6 @@ export async function startManagedTranscription(
   let failReady: ((error: Error) => void) | undefined;
   let endTimeout: number | undefined;
   let connectTimeout: number | undefined;
-  let source: MediaStreamAudioSourceNode | undefined;
-
-  function stopMedia() {
-    if (node) node.port.onmessage = null;
-    node?.disconnect();
-    source?.disconnect();
-    stream.getTracks().forEach((track) => track.stop());
-    if (context?.state !== 'closed') void context?.close().catch(() => {});
-  }
 
   function close() {
     if (completed) return;
@@ -48,19 +35,24 @@ export async function startManagedTranscription(
     if (endTimeout) window.clearTimeout(endTimeout);
     if (connectTimeout) window.clearTimeout(connectTimeout);
     signal.removeEventListener('abort', close);
-    stopMedia();
+    microphone.track.removeEventListener('ended', disconnected);
+    microphone.close();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     completeEnded?.();
     failReady?.(new Error('Transcription connection closed.'));
     if (ready) onEnded();
   }
 
+  function disconnected() {
+    onError('The microphone disconnected. Check your input and try again.');
+    close();
+  }
+
   signal.addEventListener('abort', close, { once: true });
   try {
-    if (signal.aborted) throw new Error('Transcription cancelled.');
-    context = new AudioContext({ sampleRate: 16000 });
-    await context.audioWorklet.addModule(pcmWorkletUrl);
-    if (signal.aborted) throw new Error('Transcription cancelled.');
+    signal.throwIfAborted();
+    if (microphone.track.readyState === 'ended') throw new Error('The microphone disconnected.');
+    microphone.track.addEventListener('ended', disconnected, { once: true });
     const url = new URL(api.defaults.baseURL ?? '/api/v1', window.location.origin);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.pathname = `${url.pathname.replace(/\/$/, '')}/interview-sessions/${sessionId}/speech`;
@@ -95,13 +87,8 @@ export async function startManagedTranscription(
         close();
       };
     });
-    if (signal.aborted) throw new Error('Transcription cancelled.');
-    source = context.createMediaStreamSource(stream);
-    node = new AudioWorkletNode(context, 'interview-pcm', { numberOfOutputs: 1 });
-    const mute = context.createGain();
-    mute.gain.value = 0;
-    source.connect(node).connect(mute).connect(context.destination);
-    node.port.onmessage = ({ data: frame }: MessageEvent<ArrayBuffer>) => {
+    signal.throwIfAborted();
+    microphone.forwardFrames((frame) => {
       if (connection.readyState !== WebSocket.OPEN || ending) return;
       if (connection.bufferedAmount > 64_000) {
         onError('The network cannot keep up with the microphone. Start the microphone again to retry.');
@@ -109,12 +96,10 @@ export async function startManagedTranscription(
         return;
       }
       connection.send(frame);
-    };
-    await context.resume();
-    if (signal.aborted) throw new Error('Transcription cancelled.');
+    });
     return () => {
       ending = true;
-      stopMedia();
+      microphone.close();
       if (completed || connection.readyState !== WebSocket.OPEN) {
         close();
         return Promise.resolve();

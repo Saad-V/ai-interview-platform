@@ -1,0 +1,426 @@
+.student-workspace {
+  --student-inset: clamp(1.25rem, 3vw, 2.5rem);
+  display: grid;
+  container: student-workspace / inline-size;
+  gap: clamp(1.5rem, 4vw, 2.5rem);
+  max-width: 68rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+
+.workspace-main .student-workspace > h1 {
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+}
+
+.student-overview-grid {
+  display: grid;
+  align-items: start;
+  gap: clamp(1.5rem, 3.5vw, 2.5rem);
+}
+
+.student-next-interview,
+.student-latest-feedback {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+
+.student-next-interview {
+  gap: 1.5rem;
+  padding: var(--student-inset);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.student-latest-feedback {
+  gap: 1rem;
+  padding-block: var(--student-inset) 0;
+  border-top: 1px solid var(--line);
+}
+
+.workspace-main .student-overview-label {
+  font-size: .8125rem;
+  font-weight: 700;
+  letter-spacing: .065em;
+  text-transform: uppercase;
+}
+
+.student-next-interview .student-overview-label {
+  color: var(--action-accent);
+}
+
+.workspace-main .student-interview-title {
+  font-size: clamp(1.75rem, 3.5vw, 2.5rem);
+  font-weight: 650;
+  letter-spacing: -.04em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.student-interview-dates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .75rem 1.25rem;
+  width: 100%;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.student-interview-dates dt {
+  color: var(--ink-2);
+  font-size: .875rem;
+}
+
+.student-interview-dates dd {
+  margin-top: .125rem;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.student-overview-score {
+  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  font-weight: 650;
+  letter-spacing: -.03em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.student-action {
+  display: inline-flex;
+  align-items: center;
+  gap: .625rem;
+  min-height: 44px;
+  font-size: .875rem;
+  font-weight: 600;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+.student-primary {
+  padding: .625rem 1rem;
+  border-radius: 4px;
+  background: var(--action-accent);
+  color: var(--on-action-accent);
+}
+
+.student-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--action-accent), var(--on-action-accent) 12%);
+}
+
+.student-text-link {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.student-text-link:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.student-action svg,
+.student-disclosure summary svg,
+.student-invite-note svg {
+  flex: none;
+}
+
+.student-preparation {
+  grid-column: 1 / -1;
+}
+
+.student-disclosure {
+  border-block: 1px solid var(--line);
+}
+
+.student-disclosure summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  min-height: 48px;
+  padding-block: .75rem;
+  font-weight: 600;
+  list-style: none;
+}
+
+.student-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.student-disclosure summary:hover span {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.student-disclosure summary svg,
+.student-upload-toggle svg {
+  transition: transform var(--motion-fast);
+}
+
+.student-disclosure[open] summary svg,
+.student-upload-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.student-preparation-content {
+  display: grid;
+  gap: 1.25rem;
+  max-width: 68ch;
+  padding-block: .25rem 1.5rem;
+}
+
+@media (min-width: 48rem) {
+  .student-overview-grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+}
+
+.student-page-content,
+.student-profile-grid {
+  display: grid;
+  align-items: start;
+  gap: 1.5rem;
+  min-width: 0;
+}
+
+.student-empty,
+.student-panel {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  padding: clamp(1rem, 2.5vw, 2rem);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.student-empty {
+  justify-items: start;
+  gap: .5rem;
+  color: var(--ink-2);
+}
+
+.student-empty h2,
+.student-panel-title {
+  color: var(--ink);
+  font-size: 1.375rem;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.student-invite-note {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .875rem 1rem;
+  border-inline-start: 2px solid var(--action-accent);
+  background: var(--surface);
+  color: var(--ink-2);
+}
+
+.student-invite-note svg {
+  color: var(--action-accent);
+}
+
+.student-list {
+  border-block: 1px solid var(--line);
+}
+
+.student-list > li + li,
+.student-document-list > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.student-invitation-row,
+.student-session-row {
+  display: grid;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem 1rem;
+}
+
+.student-session-header {
+  display: none;
+}
+
+.student-row-title {
+  font-size: 1.125rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.student-invitation-row .student-interview-dates {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.student-session-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  transition: background-color var(--motion-fast);
+}
+
+.student-session-row:hover,
+.student-session-row:focus-visible {
+  background: var(--surface);
+}
+
+.student-session-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.student-session-meta {
+  display: grid;
+  grid-area: 2 / 1 / 3 / -1;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  gap: .5rem 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.student-session-meta dt,
+.student-academic dt {
+  color: var(--ink-2);
+  font-size: .8125rem;
+}
+
+.student-session-meta dd,
+.student-academic dd {
+  font-size: .9375rem;
+}
+
+.student-row-arrow {
+  grid-area: 1 / 2;
+  color: var(--action-accent);
+}
+
+.student-academic {
+  display: grid;
+  gap: .5rem;
+  padding-block: .75rem;
+  border-block: 1px solid var(--line);
+}
+
+.student-academic dl,
+.student-profile-fields {
+  display: grid;
+  gap: .75rem 1rem;
+}
+
+.student-academic dl {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+}
+
+.student-profile-form,
+.student-resume-form {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.student-profile-form label,
+.student-resume-form label {
+  font-size: .9375rem;
+  font-weight: 550;
+}
+
+.student-panel .field-control {
+  font-size: 1rem;
+  font-weight: 400;
+  border-radius: 4px;
+}
+
+.student-profile-form textarea {
+  resize: vertical;
+}
+
+.student-resume-form input::file-selector-button {
+  margin-inline-end: .625rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.student-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem 1rem;
+}
+
+.student-upload-toggle {
+  justify-self: start;
+}
+
+.student-action:disabled {
+  opacity: .55;
+}
+
+.student-document-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 .75rem;
+  padding-block: .5rem;
+}
+
+.student-document-list > li > * {
+  min-width: 0;
+}
+
+.student-saved-resumes {
+  border-bottom: 1px solid var(--line);
+}
+
+.student-saved-resumes > li {
+  display: grid;
+  gap: .25rem;
+}
+
+@container student-workspace (min-width: 41rem) {
+  .student-invitation-row {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  }
+
+  .student-session-header,
+  .student-session-row {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 6fr) 1.125rem;
+  }
+
+  .student-session-header {
+    display: grid;
+    gap: 1rem;
+    padding: .625rem 1rem;
+    color: var(--ink-2);
+    font-size: .875rem;
+    font-weight: 600;
+  }
+
+  .student-session-meta {
+    grid-area: 1 / 2;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1fr);
+  }
+
+  .student-session-meta dt {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .student-row-arrow {
+    grid-area: 1 / 3;
+  }
+
+  .student-profile-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .student-profile-wide {
+    grid-column: 1 / -1;
+  }
+}
+
+@container student-workspace (min-width: 52rem) {
+  .student-profile-grid {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 2rem;
+  }
+}

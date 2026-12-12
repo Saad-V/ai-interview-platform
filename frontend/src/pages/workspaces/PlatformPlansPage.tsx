@@ -68,8 +68,8 @@ export default function PlatformPlansPage() {
     {notice && <p role="status">{notice}</p>}
     {plans.isPending && <p role="status">Loading plans…</p>}
     {plans.data?.length === 0 && <p className="card p-5">No plans yet. Create a subscription or credit recharge to get started.</p>}
-    {!!plans.data?.length && <section className="card overflow-x-auto">
-      <table className="w-full text-left text-sm">
+    {!!plans.data?.length && <section className="card table-region" aria-label="Billing plans" tabIndex={0}>
+      <table className="data-table min-w-[32rem] text-sm">
         <thead className="border-b border-border">
           <tr>{['Plan', 'Interview credits', 'Price', 'Status', 'Actions'].map((label) =>
             <th className="px-4 py-3" key={label} scope="col">{label}</th>)}</tr>
@@ -86,7 +86,7 @@ export default function PlatformPlansPage() {
             <td className="px-4 py-3">{money.format(plan.price_paise / 100)}</td>
             <td className="px-4 py-3">{plan.active ? 'Published' : 'Unpublished'}</td>
             <td className="px-4 py-3">
-              <button type="button" className="text-link" disabled={visibility.isPending}
+              <button type="button" className="secondary-action" disabled={visibility.isPending}
                 aria-label={`${plan.active ? 'Unpublish' : 'Publish'} ${plan.name}`} onClick={() => { setNotice(''); visibility.mutate(plan); }}>
                 {plan.active ? 'Unpublish' : 'Publish'}
               </button>

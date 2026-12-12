@@ -35,7 +35,7 @@ const cadenceNames: Record<Cadence, string> = {
   once: 'One-time', weekly: 'Weekly', fortnightly: 'Fortnightly', monthly: 'Monthly', custom: 'Custom dates',
 };
 const retryable = ['failed', 'bounced', 'uncertain'];
-const secondary = 'rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-surface disabled:opacity-50';
+const secondary = 'secondary-action';
 
 function localInput(instant: string, timeZone: string) {
   const formatted = new Intl.DateTimeFormat('en-GB', {

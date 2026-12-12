@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import api from '../../services/api';
-import { buttonClass, fieldClass, useWorkspaceContext } from '../../services/workspace';
+import { fieldClass, useWorkspaceContext } from '../../services/workspace';
 import type { AuthUser } from '../../types/auth';
 import { ActionError } from './WorkspaceLayout';
 
@@ -40,7 +40,7 @@ export default function AccountsPage() {
         <input className={`${fieldClass} mt-1`} type="search" value={input}
           onChange={(event) => setInput(event.target.value)} maxLength={320} spellCheck={false} />
       </label>
-      <button className={buttonClass}><Search size={16} aria-hidden="true" /> Search</button>
+      <button className="secondary-action"><Search size={16} aria-hidden="true" /> Search</button>
       {search && <button className="text-link py-2 text-sm" type="button" onClick={() => {
         setInput('');
         setSearch('');
@@ -50,13 +50,13 @@ export default function AccountsPage() {
     <ActionError error={accounts.error} />
     {accounts.isPending && <p role="status" className="text-sm">Loading accounts…</p>}
     {rows?.length === 0 && <p className="text-sm text-text-secondary">No accounts found.</p>}
-    {!!rows?.length && <section className="card divide-y divide-border px-5" aria-label="Account results">
+    {!!rows?.length && <section className="divide-y divide-border border-y border-border px-3 sm:px-5" aria-label="Account results">
       <div aria-hidden="true" className="hidden gap-4 py-3 text-xs font-semibold text-text-secondary md:grid md:grid-cols-[minmax(0,1fr)_9rem_minmax(0,1fr)]">
         <span>Email</span><span>Account type</span><span>Account ID</span>
       </div>
       <ul className="divide-y divide-border">
         {rows.map((account) => <li key={account.id} className="grid gap-1 py-4 text-sm md:grid-cols-[minmax(0,1fr)_9rem_minmax(0,1fr)] md:gap-4">
-          <p className="break-words font-medium">{account.email}</p>
+          <p className="min-w-0 font-medium [overflow-wrap:anywhere]">{account.email}</p>
           <p className="text-text-secondary">{accountLabels[account.account_type]}</p>
           <p className="mono break-all text-xs text-text-secondary"><span className="md:sr-only">Account ID </span>{account.id}</p>
         </li>)}

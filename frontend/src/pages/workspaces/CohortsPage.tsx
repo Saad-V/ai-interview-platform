@@ -37,7 +37,7 @@ function Cohorts({ org, userId }: { org: Workspace; userId: string }) {
       cancel={() => setDraft(undefined)} save={(data) => action.mutate({
         path: '/cohorts' + (editing ? '/' + editing.id : ''), method: editing ? 'put' : 'post', data,
       })} />}
-    <ul className="card divide-y divide-border p-5">
+    <ul className="divide-y divide-border border-y border-border">
       {planning.data?.cohorts.length === 0 && <li>No cohorts yet.</li>}
       {planning.data?.cohorts.map((cohort) => <li key={cohort.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
         <div><p className="font-semibold break-words">{cohort.name}</p>

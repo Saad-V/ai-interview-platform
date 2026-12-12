@@ -53,10 +53,10 @@ export default function StepProgress({ steps, currentStep }: StepProgressProps) 
                       animate={{ scale: 1 }}
                       transition={{ type: 'spring', stiffness: 300, damping: 20 }}
                     >
-                      <Check className="w-5 h-5 text-white" />
+                      <Check className="w-5 h-5 text-on-primary" aria-hidden="true" />
                     </motion.div>
                   ) : isActive ? (
-                    <Loader2 className="w-5 h-5 text-white animate-spin" />
+                    <Loader2 className="w-5 h-5 text-on-primary animate-spin" aria-hidden="true" />
                   ) : (
                     <span className="text-sm font-medium text-text-muted">
                       {index + 1}

@@ -26,7 +26,7 @@ type CampaignAction = {
 type QueuedInvitations = { queued: number; already_exists: number };
 const invitationBatchSize = 100;
 
-const secondaryButton = 'rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-surface disabled:opacity-50';
+const secondaryButton = 'secondary-action';
 
 export default function CampaignsPage() {
   const { slug, campaignId } = useParams();
@@ -120,7 +120,10 @@ function Campaigns({ organization, userId, campaignId }: { organization: Workspa
           error && batch ? client.invalidateQueries({ queryKey: studentsKey }) : undefined,
         ]);
       } else if (!error) {
-        await client.invalidateQueries({ queryKey: campaignKey });
+        await Promise.all([
+          client.invalidateQueries({ queryKey: campaignKey }),
+          client.invalidateQueries({ queryKey: ['organization-onboarding', userId, organization.id] }),
+        ]);
       }
     },
   });
@@ -175,7 +178,7 @@ function Campaigns({ organization, userId, campaignId }: { organization: Workspa
       {visiblePrograms?.length === 0 && Boolean(campaigns.data?.length) && <p className="card p-5">No programs match this status.</p>}
       {!!visiblePrograms?.length && <ul className="card divide-y divide-border overflow-hidden">
         {visiblePrograms.map((item) => <li key={item.id}>
-          <Link to={`${directory}/${item.id}`} className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-background focus-visible:-outline-offset-2">
+          <Link to={`${directory}/${item.id}`} className="workspace-row flex items-center justify-between gap-4 px-5 py-4 focus-visible:-outline-offset-2">
             <div className="min-w-0">
               <p className="break-words font-semibold">{item.name}</p>
               <p className="break-words text-sm text-text-secondary">{[item.role, item.company].filter(Boolean).join(' · ')}</p>
@@ -215,12 +218,12 @@ function Campaigns({ organization, userId, campaignId }: { organization: Workspa
           </div>}
         </header>
         {canManage && <>
-          <nav className="flex gap-5 border-b border-border" aria-label="Program sections">
+          <nav className="flex flex-wrap gap-x-5 border-b border-border" aria-label="Program sections">
             {(['participants', 'outcomes'] as const).map((item) => <button key={item} type="button"
               aria-pressed={section === item}
-              className={`border-b-2 px-1 pb-2 text-sm font-semibold capitalize ${section === item ? 'border-text-primary' : 'border-transparent text-text-secondary'}`}
+              className={`min-h-11 border-b-2 px-1 text-sm font-semibold capitalize ${section === item ? 'border-text-primary' : 'border-transparent text-text-secondary'}`}
               onClick={() => setSearch(item === 'outcomes' ? { tab: item } : {}, { replace: true })}>{item === 'participants' ? 'Participants' : 'Outcomes'}</button>)}
-            <Link className="border-b-2 border-transparent px-1 pb-2 text-sm font-semibold text-text-secondary"
+            <Link className="inline-flex min-h-11 items-center border-b-2 border-transparent px-1 text-sm font-semibold text-text-secondary"
               to={`${directory}/${selected.id}/rounds`}>Scheduled rounds</Link>
           </nav>
           {section === 'participants' ? <section className="space-y-4" aria-labelledby="participants-title">

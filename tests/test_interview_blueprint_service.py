@@ -1,7 +1,17 @@
+import json
+
+import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.ai.schemas import CandidateProfileSchema, InterviewBlueprintSchema, JobProfileSchema
+from app.ai.providers.errors import LLMInvalidResponseError
+from app.ai.providers.sarvam import SarvamProvider
+from app.ai.schemas import (
+    CandidateProfileSchema,
+    GeneratedInterviewBlueprintSchema,
+    InterviewBlueprintSchema,
+    JobProfileSchema,
+)
 from app.core.enums import InterviewDifficulty
 from app.services import interview_blueprint_service
 
@@ -63,7 +73,7 @@ def test_generate_blueprint_validates_duration_and_difficulty(monkeypatch):
 
     def fake_generate(**kwargs):
         captured.update(kwargs)
-        return expected
+        return kwargs["response_schema"].model_validate(expected.model_dump())
 
     monkeypatch.setattr(
         interview_blueprint_service,
@@ -78,14 +88,14 @@ def test_generate_blueprint_validates_duration_and_difficulty(monkeypatch):
         difficulty=InterviewDifficulty.EASY,
     )
 
-    assert result is expected
+    assert result == expected
     assert captured["task"] == "preparation"
     assert captured["max_output_tokens"] == interview_blueprint_service.settings.sarvam_blueprint_max_output_tokens
-    assert captured["response_schema"] is InterviewBlueprintSchema
+    assert captured["response_schema"] is GeneratedInterviewBlueprintSchema
 
 
 def test_generate_blueprint_fails_early_when_duration_does_not_match(monkeypatch):
-    wrong_duration = InterviewBlueprintSchema.model_validate(
+    wrong_duration = GeneratedInterviewBlueprintSchema.model_validate(
         _valid_blueprint_payload(duration=10)
     )
     monkeypatch.setattr(
@@ -101,6 +111,48 @@ def test_generate_blueprint_fails_early_when_duration_does_not_match(monkeypatch
             duration_minutes=30,
             difficulty=InterviewDifficulty.EASY,
         )
+
+
+@pytest.mark.parametrize("invalid_question_count", [False, True])
+def test_sarvam_blueprint_uses_backend_section_weights(monkeypatch, invalid_question_count):
+    payload = _valid_blueprint_payload()
+    payload["sections"][0]["weight"] = 25
+    del payload["sections"][1]["weight"]
+    if invalid_question_count:
+        payload["sections"][0]["questions"].clear()
+
+    def respond(request):
+        schema = json.loads(request.content)["response_format"]["json_schema"]["schema"]
+        assert "weight" not in schema["$defs"]["GeneratedInterviewSectionSchema"]["properties"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    provider = SarvamProvider(
+        api_key="fixture",
+        base_url="https://api.sarvam.ai/v2",
+        transport=httpx.MockTransport(respond),
+    )
+
+    def generate(*, task, **kwargs):
+        return provider.generate_structured_output(model="fixture", **kwargs)
+
+    monkeypatch.setattr(interview_blueprint_service, "generate_structured_output", generate)
+    args = {
+        "candidate_profile": CandidateProfileSchema(summary="Candidate summary"),
+        "job_profile": JobProfileSchema(role="Embedded Systems Engineer"),
+        "duration_minutes": 10,
+        "difficulty": InterviewDifficulty.EASY,
+    }
+
+    try:
+        if invalid_question_count:
+            with pytest.raises(LLMInvalidResponseError) as error:
+                interview_blueprint_service.generate_interview_blueprint(**args)
+            assert "INTRODUCTION must contain exactly 1 questions" in str(error.value.__cause__)
+        else:
+            blueprint = interview_blueprint_service.generate_interview_blueprint(**args)
+            assert blueprint == InterviewBlueprintSchema.model_validate(_valid_blueprint_payload())
+    finally:
+        provider.close()
 
 
 def test_blueprint_schema_completes_a_missing_rubric_criterion():

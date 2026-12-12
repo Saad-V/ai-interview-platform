@@ -11,7 +11,7 @@ from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.services.billing import aware, now_utc, organization_lock
 from app.services.integration_secrets import decrypt, digest, encrypt, opaque_token
-from app.services.organization_onboarding import ACADEMIC_FIELDS, provision_organization, record_event
+from app.services.organization_onboarding import ACADEMIC_FIELDS, check_workspace_membership, provision_organization, record_event
 from app.services.program_rounds import validate_round_invitation
 
 users = UserRepository()
@@ -98,6 +98,8 @@ def accept_invitation(db, token, password, signed_in):
         member = db.scalar(select(OrganizationMembership).where(
             OrganizationMembership.organization_id == organization.id, OrganizationMembership.user_id == account.id,
         ))
+        if member is None:
+            check_workspace_membership(db, account, organization.id, invitation.role)
         if invitation.role == OrganizationRole.STUDENT:
             record = db.get(OrganizationStudent, invitation.student_record_id)
             campaign = db.get(Campaign, invitation.campaign_id)

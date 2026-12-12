@@ -52,41 +52,41 @@ export default function StudentRoster({ org, userId }: { org: Workspace; userId:
     setSearch(input.trim());
   }
 
-  return <section className="card space-y-4 p-5 sm:p-6" aria-labelledby="student-roster-title">
-    <header className="flex flex-wrap items-end justify-between gap-4">
+  return <section className="section-rule space-y-5" aria-labelledby="student-roster-title">
+    <header className="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <h3 id="student-roster-title" className="text-xl font-semibold">Student roster</h3>
+        <h2 id="student-roster-title" className="text-xl font-semibold">Student roster</h2>
         <p className="mt-1 text-sm text-text-secondary">Select a student to open their academic record.</p>
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <Link className="text-link text-sm" to={`/organization/${org.slug}/imports`}>Import students</Link>
           <RosterTemplateDownload />
         </div>
       </div>
-      <form onSubmit={submit} className="flex w-full flex-wrap items-end gap-2 sm:w-auto">
-        <label className="min-w-0 flex-1 text-sm font-medium">Search by name, USN, or email
+      {org.can_manage_members && !adding && <button type="button" className={buttonClass} onClick={() => {
+        create.reset();
+        setAdding(true);
+      }}>Add student</button>}
+    </header>
+    <div className="card flex flex-wrap items-end gap-4 p-4 sm:p-5">
+      <form onSubmit={submit} className="flex w-full flex-wrap items-end gap-2 lg:w-auto lg:flex-1">
+        <label className="min-w-[11rem] flex-1 text-sm font-medium">Search by name, USN, or email
           <input className={`${fieldClass} mt-1`} type="search" value={input} maxLength={120}
             onChange={(event) => setInput(event.target.value)} />
         </label>
-        <button className={buttonClass}><Search size={16} aria-hidden="true" /> Search</button>
+        <button className="secondary-action"><Search size={16} aria-hidden="true" /> Search</button>
         {search && <button type="button" className="text-link py-2 text-sm" onClick={() => {
           setInput('');
           setSearch('');
           setOffset(0);
         }}>Clear</button>}
       </form>
-      {org.can_manage_members && !adding && <button type="button" className={buttonClass} onClick={() => {
-        create.reset();
-        setAdding(true);
-      }}>Add student</button>}
-    </header>
-    <div className="flex flex-wrap gap-3">
-      <label className="w-full text-sm sm:w-60">Department
+      <label className="min-w-36 flex-1 text-sm lg:max-w-48">Department
         <select className={fieldClass} value={department} onChange={(event) => { setDepartment(event.target.value); setOffset(0); }}>
           <option value="">All departments</option>
           {students.data?.departments.map((value) => <option key={value}>{value}</option>)}
         </select>
       </label>
-      <label className="w-full text-sm sm:w-52">Graduation year
+      <label className="min-w-36 flex-1 text-sm lg:max-w-44">Graduation year
         <select className={fieldClass} value={graduationYear} onChange={(event) => { setGraduationYear(event.target.value); setOffset(0); }}>
           <option value="">All years</option>
           {students.data?.graduation_years.map((value) => <option key={value}>{value}</option>)}
@@ -106,13 +106,13 @@ export default function StudentRoster({ org, userId }: { org: Workspace; userId:
       <ul className="divide-y divide-border">
         {students.data.items.map((student) => <li key={student.id}>
           <Link to={`/organization/${org.slug}/students/${student.id}`} state={{ roster: { search, offset, department, graduationYear } }}
-            className={`grid grid-cols-2 items-start gap-x-3 gap-y-2 rounded-md px-3 py-3 text-sm no-underline hover:bg-neutral-100 ${columnLayout}`}>
+            className={`workspace-row grid grid-cols-2 items-start gap-x-3 gap-y-2 rounded-md px-3 py-4 text-sm no-underline ${columnLayout}`}>
             <span className="col-span-2 min-w-0 lg:col-span-1">
               <span className="flex items-center gap-1 font-semibold">
                 <span className="min-w-0 break-words">{student.display_name || 'Name not provided'}</span>
                 <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-text-secondary" />
               </span>
-              <span className="block break-all text-xs text-text-secondary">{student.email}</span>
+              <span className="block text-sm text-text-secondary [overflow-wrap:anywhere]">{student.email}</span>
               <span className="block text-xs text-text-secondary">{student.has_resume ? 'Resume on file' : 'Resume missing'}</span>
             </span>
             {([

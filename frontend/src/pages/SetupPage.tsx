@@ -99,7 +99,7 @@ export default function SetupPage() {
   };
 
   if (user?.account_type === 'organization') {
-    return <main className="mx-auto max-w-xl px-5 pb-16 pt-28">
+    return <main className="reading-page mx-auto max-w-xl">
       <h1 className="editorial text-4xl">Manage interviews from your organization</h1>
       <p className="mt-3 text-text-secondary">Open your organization to create interview programs and invite students.</p>
       <Link className="primary-action mt-5" to="/workspaces">Open workspaces</Link>
@@ -107,7 +107,7 @@ export default function SetupPage() {
   }
 
   if (organizationId || !workspaces?.can_start_personal_interview) {
-    return <main className="mx-auto max-w-xl px-5 pb-16 pt-28">
+    return <main className="reading-page mx-auto max-w-xl">
       <h1 className="editorial text-4xl">{workspaceLoading ? 'Checking your workspace…' : 'Interview invitation required'}</h1>
       {workspaceError && <p className="mt-3" role="alert">{errorMessage(workspaceError)}</p>}
       {!workspaceLoading && <>
@@ -118,7 +118,7 @@ export default function SetupPage() {
   }
 
   return (
-    <div className="min-h-screen pb-20" style={{ paddingTop: '120px', paddingLeft: '24px', paddingRight: '24px' }}>
+    <main className="reading-page min-h-dvh">
       <motion.div 
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -335,6 +335,6 @@ export default function SetupPage() {
           </motion.button>
         </motion.div>
       </motion.div>
-    </div>
+    </main>
   );
 }

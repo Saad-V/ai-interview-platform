@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, useLocation, type Location } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MotionConfig } from 'framer-motion';
 import { InterviewProvider } from './contexts/InterviewContext';
 import { AuthProvider } from './contexts/AuthContext';
 import Navbar from './components/Navbar';
@@ -11,7 +12,6 @@ import AuthPage from './pages/AuthPage';
 import AcceptInvitationPage from './pages/AcceptInvitationPage';
 import SetupPage from './pages/SetupPage';
 import PreparingPage from './pages/PreparingPage';
-import InterviewPage from './pages/InterviewPage';
 import InterviewCompletePage from './pages/InterviewCompletePage';
 import ReportPage from './pages/ReportPage';
 import SessionHistoryPage from './pages/SessionHistoryPage';
@@ -20,6 +20,7 @@ import WorkspaceLayout, { WorkspaceIndex } from './pages/workspaces/WorkspaceLay
 import { usesWorkspaceSidebar } from './services/workspace';
 
 const SampleReportPage = lazy(() => import('./pages/SampleReportPage'));
+const InterviewPage = lazy(() => import('./pages/InterviewPage'));
 const PlatformPage = lazy(() => import('./pages/workspaces/PlatformPage'));
 const PlatformStatusPage = lazy(() => import('./pages/workspaces/PlatformStatusPage'));
 const AccountsPage = lazy(() => import('./pages/workspaces/AccountsPage'));
@@ -33,6 +34,7 @@ const CohortsPage = lazy(() => import('./pages/workspaces/CohortsPage'));
 const BillingPage = lazy(() => import('./pages/workspaces/BillingPage'));
 const PlatformBillingPage = lazy(() => import('./pages/workspaces/PlatformBillingPage'));
 const PlatformPlansPage = lazy(() => import('./pages/workspaces/PlatformPlansPage'));
+const WorkspaceDirectory = lazy(() => import('./pages/workspaces/WorkspaceDirectory'));
 const InvitationPage = lazy(() => import('./pages/InvitationPage'));
 const RoundInvitationPage = lazy(() => import('./pages/RoundInvitationPage'));
 
@@ -65,6 +67,7 @@ function AppRoutes({ location }: { location: Location }) {
       <Route element={<RequireAuth />}>
         <Route element={<WorkspaceLayout />}>
           <Route path="/workspaces" element={<WorkspaceIndex />} />
+          <Route path="/workspaces/switch" element={<WorkspaceDirectory />} />
           <Route path="/platform" element={<PlatformPage />} />
           <Route path="/platform/overview" element={<PlatformStatusPage />} />
           <Route path="/platform/operations" element={<PlatformStatusPage operations />} />
@@ -95,8 +98,9 @@ function AppRoutes({ location }: { location: Location }) {
         <Route path="/setup" element={<SetupPage />} />
         <Route path="/preparing" element={<PreparingPage />} />
         <Route path="/preparing/:sessionId" element={<PreparingPage />} />
-        <Route path="/interview" element={<InterviewPage />} />
-        <Route path="/interview/:sessionId" element={<InterviewPage />} />
+        <Route path="/interview/:sessionId?" element={<Suspense fallback={
+          <p className="grid min-h-dvh place-items-center text-text-secondary" role="status">Opening interview…</p>
+        }><InterviewPage /></Suspense>} />
         <Route path="/interview/:sessionId/complete" element={<InterviewCompletePage />} />
         <Route path="/report" element={<ReportPage />} />
       </Route>
@@ -106,8 +110,13 @@ function AppRoutes({ location }: { location: Location }) {
 
 function AppPages() {
   const location = useLocation();
-  if (usesWorkspaceSidebar(location.pathname)) return <AppRoutes location={location} />;
-  return <PageTransition>{(frameLocation) => <AppRoutes location={frameLocation} />}</PageTransition>;
+  const interview = /^\/interview(?:\/[^/]+)?\/?$/i.test(location.pathname);
+  return <>
+    <Navbar hidden={interview} />
+    {interview || usesWorkspaceSidebar(location.pathname)
+      ? <AppRoutes location={location} />
+      : <PageTransition>{(frameLocation) => <AppRoutes location={frameLocation} />}</PageTransition>}
+  </>;
 }
 
 export default function App() {
@@ -116,8 +125,9 @@ export default function App() {
       <InterviewProvider>
         <BrowserRouter>
           <AuthProvider>
-            <Navbar />
-            <AppPages />
+            <MotionConfig reducedMotion="user">
+              <AppPages />
+            </MotionConfig>
           </AuthProvider>
         </BrowserRouter>
       </InterviewProvider>

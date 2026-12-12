@@ -82,7 +82,7 @@ export default function SessionHistoryPage() {
             {sessions.map((session) => (
               <li key={session.id}>
                 <Link
-                  className="group flex flex-wrap items-center justify-between gap-5 py-6 no-underline"
+                  className="workspace-row group flex flex-wrap items-center justify-between gap-5 rounded-md px-3 py-5 no-underline"
                   to={`/sessions/${session.id}`}
                 >
                   <div className="min-w-0">

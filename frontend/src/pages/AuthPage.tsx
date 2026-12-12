@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { authService } from '../services/authService';
@@ -16,8 +16,13 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [pendingEmail, setPendingEmail] = useState('');
   const [emailConfigured, setEmailConfigured] = useState(true);
   const registering = mode === 'register';
+  const feedback = useRef<HTMLParagraphElement>(null);
 
-  if (isLoading) return null;
+  useEffect(() => {
+    if (error || authError) feedback.current?.focus();
+  }, [error, authError]);
+
+  if (isLoading) return <main className="reading-page mx-auto max-w-xl"><p role="status">Loading account…</p></main>;
   if (user && !busy) return <Navigate to={destination} replace />;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -46,8 +51,8 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     }
   }
 
-  return <main className="mx-auto max-w-xl px-5 pb-16 pt-28">
-    <section className="card space-y-5 p-6 sm:p-8">
+  return <main className="reading-page mx-auto max-w-xl">
+    <section className="auth-panel space-y-5">
       <h1 className="editorial text-4xl">{pendingEmail && registering ? (emailConfigured ? 'Check your email' : 'Verification pending')
         : registering ? 'Register your organization' : 'Sign in'}</h1>
       {pendingEmail && registering ? <>
@@ -56,7 +61,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         <button type="button" className="text-link" onClick={() => setPendingEmail('')}>Back to registration</button>
       </> : <>
         {registering && <p className="text-sm text-text-secondary">Use your work email. Students and invited staff can open the link sent to them.</p>}
-        {(error || authError) && <p role="alert" className="rounded-md border border-border p-3 text-sm">{error || authError}</p>}
+        {(error || authError) && <p ref={feedback} tabIndex={-1} role="alert" className="action-error">{error || authError}</p>}
         <form className="space-y-4" onSubmit={submit} key={mode}>
           <label className="block text-sm font-medium">Email address<input className={fieldClass} name="email" required autoComplete="email" type="email" /></label>
           {registering ? <>

@@ -91,7 +91,10 @@ function ImportWizard({ org, userId }: { org: Workspace; userId: string }) {
     mutationFn: async () => (await api.post<{id: string}>(root + '/roster-imports', { source: table?.source, rows: mappedRows() })).data,
     onSuccess: async ({ id }) => {
       setTable(undefined); setPreview(undefined); setSelected(id); setOffset(0);
-      await client.invalidateQueries({ queryKey: key });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: key }),
+        client.invalidateQueries({ queryKey: ['organization-onboarding', userId, org.id] }),
+      ]);
     },
   });
   const action = useMutation({
@@ -115,9 +118,9 @@ function ImportWizard({ org, userId }: { org: Workspace; userId: string }) {
     <section className="card space-y-4 p-5">
       <h2 className="text-xl font-semibold">{preview ? 'Review and confirm' : table ? 'Map student fields' : 'Choose a source'}</h2>
       {!table && <>
-        <div className="flex gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           {(['upload', 'google'] as const).map((value) => <button key={value} type="button" aria-pressed={method === value}
-            className={method === value ? buttonClass : 'text-link'} onClick={() => setMethod(value)}>{value === 'upload' ? 'CSV or Excel' : 'Google Workspace'}</button>)}
+            className={method === value ? buttonClass : 'secondary-action'} onClick={() => setMethod(value)}>{value === 'upload' ? 'CSV or Excel' : 'Google Workspace'}</button>)}
         </div>
         {method === 'upload' ? <form className="space-y-3" onSubmit={(event) => {
           event.preventDefault(); upload.mutate(new FormData(event.currentTarget));

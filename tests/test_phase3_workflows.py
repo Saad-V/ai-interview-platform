@@ -232,12 +232,8 @@ def test_email_onboarding_links_staff_and_unregistered_student_without_account_i
     assert request("GET", team, "owner_a").json()["invitations"][0]["state"] == "accepted"
 
     response = request("POST", team + "/invitations", "owner_a", json={"email": "owner_b@example.com", "role": "viewer"})
-    assert response.status_code == 201, response.text
-    assert request("POST", signup + "/accept", None, json={
-        "token": token_for("owner_b@example.com"), "password": "attempted-password",
-    }).status_code == 409
-    assert request("POST", signup + "/accept", "owner_b", json={"token": token_for("owner_b@example.com")}).status_code == 200
-    assert {org["role"] for org in request("GET", "/workspaces", "owner_b").json()["organizations"]} == {"owner", "viewer"}
+    assert response.status_code == 409, response.text
+    assert [org["id"] for org in request("GET", "/workspaces", "owner_b").json()["organizations"]] == [b]
 
     revoked = request("POST", team + "/invitations", "owner_a", json={"email": "revoked@example.com", "role": "viewer"}).json()
     revoked_token = token_for("revoked@example.com")
@@ -271,6 +267,38 @@ def test_email_onboarding_links_staff_and_unregistered_student_without_account_i
     assert request("POST", "/student/invitations/open", "student_a", json={"token": interview_token}).status_code == 404
     with Session(engine) as db:
         assert db.get(OrganizationStudent, uuid.UUID(student["id"])).user_id == ids["new_candidate"]
+
+
+def test_organization_staff_account_cannot_join_a_second_workspace(commerce):
+    request, ids, a, b, engine = commerce
+    response = request("POST", "/platform/organizations", "platform", json={
+        "name": "Second workspace", "slug": "second-workspace", "kind": "academic",
+        "owner_user_id": str(ids["owner_a"]),
+    })
+    assert response.status_code == 409, response.text
+    direct = request("POST", f"/organizations/{b}/members", "owner_b", json={
+        "user_id": str(ids["owner_a"]), "role": "viewer",
+    })
+    assert direct.status_code == 409, direct.text
+
+    email = "invited-by-two@example.com"
+    tokens = []
+    for organization, owner in ((a, "owner_a"), (b, "owner_b")):
+        invitation = request("POST", f"/organizations/{organization}/team/invitations", owner, json={
+            "email": email, "role": "coordinator",
+        })
+        assert invitation.status_code == 201, invitation.text
+        with Session(engine) as db:
+            tokens.append(decrypt(db.get(OrganizationInvitation, uuid.UUID(invitation.json()["id"])).encrypted_token))
+    accepted = request("POST", "/auth/invitations/accept", None, json={
+        "token": tokens[0], "password": "staff-fixture-password",
+    })
+    assert accepted.status_code == 200, accepted.text
+    ids["invited_staff"] = uuid.UUID(accepted.json()["user"]["id"])
+    competing = request("POST", "/auth/invitations/accept", "invited_staff", json={"token": tokens[1]})
+    assert competing.status_code == 409, competing.text
+    assert [item["id"] for item in request("GET", "/workspaces", "invited_staff").json()["organizations"]] == [a]
+    assert {item["id"] for item in request("GET", "/workspaces", "student_a").json()["organizations"]} == {a, b}
 
 
 def test_paid_credits_invites_versions_and_refund(commerce, monkeypatch):

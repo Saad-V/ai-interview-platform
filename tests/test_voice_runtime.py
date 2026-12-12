@@ -1,6 +1,7 @@
 import asyncio
 import json
 import uuid
+from zipfile import ZipFile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Event
@@ -57,6 +58,8 @@ def live_session(commerce, monkeypatch):
     monkeypatch.setattr("app.db.session.session_local", sessionmaker(engine))
     question = request("POST", path + "/begin", "student_a").json()
     assert question["runtime_version"] == 0 and question["deadline_at"]
+    assert question["section_category"] == "INTRODUCTION"
+    assert question["sections"] == [[category, 0, 1] for category in ("INTRODUCTION", "PROJECTS", "TECHNICAL", "BEHAVIORAL")]
     return request, engine, session_id, path, question
 
 
@@ -87,6 +90,7 @@ def test_reconnect_stale_turn_and_answer_replay_are_transactional(live_session, 
     first = request("POST", path + "/answer", "student_a", json=payload)
     assert first.status_code == 200, first.text
     assert first.json()["current_question"]["runtime_version"] == 1
+    assert first.json()["current_question"]["sections"][0] == ["INTRODUCTION", 1, 1]
     assert request("POST", path + "/begin", "student_a").json() == first.json()["current_question"]
     assert request("POST", path + "/answer", "student_a", json=payload).json() == first.json()
     assert request("POST", path + "/answer", "student_a", json={**payload, "answer": "different"}).status_code == 409
@@ -101,6 +105,23 @@ def test_reconnect_stale_turn_and_answer_replay_are_transactional(live_session, 
         event = db.scalar(select(InterviewEvent).where(InterviewEvent.kind == "answer.committed"))
         assert event.interview_session_id == session_id
         assert event.detail["voice_metrics"] == {"first_partial_ms": 450}
+
+
+
+def test_support_issues_are_private_and_linked_to_the_interview(live_session, tmp_path, monkeypatch):
+    request, _, session_id, path, _ = live_session
+    monkeypatch.setattr("app.utils.file_storage.STORAGE_ROOT", tmp_path)
+    assert request("POST", path + "/support", "student_b", data={"issue": "Audio unavailable."}).status_code == 404
+    assert request("POST", path + "/materials", "student_a").status_code == 404
+    assert request("POST", path + "/support", "student_a", data={"issue": "Audio unavailable."},
+                   files={"screenshot": ("image.png", b"invalid image", "image/png")}).status_code == 422
+    result = request("POST", path + "/support", "student_a", data={"issue": "Audio unavailable."},
+                     files={"screenshot": ("image.png", b"\x89PNG\r\n\x1a\nimage", "image/png")})
+    assert result.status_code == 201
+    stored = tmp_path / "interview-room" / "support" / str(session_id) / f"{result.json()['reference']}.zip"
+    with ZipFile(stored) as archive:
+        assert json.loads(archive.read("submission.json"))["issue"] == "Audio unavailable."
+        assert archive.read("attachment.png").endswith(b"image")
 
 
 def test_pending_answer_is_not_charged_twice_under_concurrency(live_session, monkeypatch):

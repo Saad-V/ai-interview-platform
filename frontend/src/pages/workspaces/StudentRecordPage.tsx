@@ -105,7 +105,7 @@ function StudentRecord({ organization, studentId, userId }: { organization: Work
           </div>)}
         </dl>
       </section>}
-      {!!profileDetails.length && <section className="card space-y-4 p-5 sm:p-6">
+      {!!profileDetails.length && <section className="section-rule space-y-4">
         <h2 className="text-lg font-semibold">Student profile</h2>
         <dl className="space-y-4 text-sm">
           {profileDetails.map(([label, value]) => <div key={label}>
@@ -114,7 +114,7 @@ function StudentRecord({ organization, studentId, userId }: { organization: Work
           </div>)}
         </dl>
       </section>}
-      <section className="card space-y-2 p-5 sm:p-6">
+      <section className="section-rule space-y-3">
         <h2 className="text-lg font-semibold">Resumes</h2>
         {student.resumes.length === 0 ? <p className="text-sm text-text-secondary">Resume missing</p>
           : <ul className="divide-y divide-border">{student.resumes.map((resume) => <li key={resume.id} className="flex flex-wrap items-center justify-between gap-2 break-words py-2">
@@ -131,7 +131,7 @@ function StudentRecord({ organization, studentId, userId }: { organization: Work
         </form>}
         <ActionError error={upload.error ?? download.error} />
       </section>
-      <section className="card space-y-3 p-5 sm:p-6">
+      <section className="section-rule space-y-3">
         <h2 className="text-lg font-semibold">Participation history</h2>
         <ActionError error={participation.error} />
         {participation.isPending && <p role="status">Loading participation…</p>}

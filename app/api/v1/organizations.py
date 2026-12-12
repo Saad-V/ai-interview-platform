@@ -25,7 +25,7 @@ from app.services.organization_access import (
     MEMBERSHIP_MANAGERS, ROSTER_READERS, can_start_personal_interview, is_platform_admin, require_student_workspace,
 )
 from app.services.organization_onboarding import (
-    ACADEMIC_FIELDS, issue_student_join_code, join_student_workspace, provision_organization, record_event,
+    ACADEMIC_FIELDS, check_workspace_membership, issue_student_join_code, join_student_workspace, provision_organization, record_event,
     roster_record_for_email, sync_student_record,
 )
 from app.services.campaigns import roster_resume_scope
@@ -126,8 +126,6 @@ def list_accounts(
 
 @router.post("/platform/organizations", response_model=OrganizationView, status_code=201)
 def create_organization(payload: OrganizationCreate, db: Database, admin: PlatformAdmin):
-    if db.get(User, payload.owner_user_id) is None:
-        raise HTTPException(404, "Owner account not found.")
     try:
         organization = provision_organization(
             db, owner_id=payload.owner_user_id, actor_id=admin.id,
@@ -412,6 +410,7 @@ def create_member(organization_id: uuid.UUID, payload: MemberCreate, db: Databas
         raise HTTPException(404, "Account not found.")
     if payload.role == OrganizationRole.STUDENT and target.account_type != "legacy":
         raise HTTPException(422, "Students enroll themselves using the organization’s join code.")
+    check_workspace_membership(db, target, organization_id, payload.role)
     member = OrganizationMembership(id=uuid.uuid4(), organization_id=organization_id, **values)
     db.add(member)
     if member.role == OrganizationRole.STUDENT:

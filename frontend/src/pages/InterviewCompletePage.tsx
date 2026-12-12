@@ -28,7 +28,7 @@ function InterviewCompletion({ sessionId, userId, email }: { sessionId: string; 
   });
   const data = completion.data;
 
-  return <main className="mx-auto max-w-xl space-y-5 px-5 pb-16 pt-28 sm:px-8">
+  return <main className="reading-page mx-auto max-w-xl space-y-5">
     <h1 className="editorial text-4xl sm:text-5xl">Interview finished</h1>
     {completion.isPending && <p role="status">Loading your interview status…</p>}
     <ActionError error={completion.error} />
@@ -57,7 +57,7 @@ function InterviewCompletion({ sessionId, userId, email }: { sessionId: string; 
             {[1, 2, 3, 4, 5].map((value) => <label key={value} className="cursor-pointer">
               <input type="radio" className="peer sr-only" name="rating" value={value}
                 aria-label={`${value} out of 5`} checked={rating === value} onChange={() => setRating(value)} />
-              <span className="grid size-10 place-items-center rounded-md border border-border bg-background peer-checked:border-primary peer-checked:bg-primary peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
+              <span className="grid size-11 place-items-center rounded-md border border-border bg-background peer-checked:border-primary peer-checked:bg-primary peer-checked:text-on-primary peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
                 aria-hidden="true">{value}</span>
             </label>)}
           </div>

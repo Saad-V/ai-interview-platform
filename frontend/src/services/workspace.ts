@@ -75,7 +75,7 @@ export function errorMessage(error: unknown) {
   return 'The request could not be completed. Try again.';
 }
 
-export const fieldClass = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm';
+export const fieldClass = 'field-control';
 export const buttonClass = 'primary-action px-4 py-2 text-sm disabled:opacity-50';
 export const accountIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 

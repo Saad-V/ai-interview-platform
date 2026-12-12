@@ -35,7 +35,7 @@ export default function AcceptInvitationPage() {
     },
   });
   const details = preview.data;
-  return <main className="mx-auto max-w-xl px-5 pb-16 pt-28">
+  return <main className="reading-page mx-auto max-w-xl">
     <section className="card space-y-5 p-6 sm:p-8">
       <h1 className="editorial text-4xl">{details?.role === 'owner' ? 'Verify your organization email' : details?.role === 'student' ? 'Verify your interview invitation' : 'Join your organization team'}</h1>
       {!token && <p>Open the link from your email to continue.</p>}

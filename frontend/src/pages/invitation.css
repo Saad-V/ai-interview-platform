@@ -1,0 +1,264 @@
+.invitation-page {
+  max-width: 76rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+
+.invitation-grid {
+  display: grid;
+  align-items: start;
+  gap: 2rem;
+}
+
+.invitation-overview {
+  display: grid;
+  min-width: 0;
+  gap: 1.5rem;
+}
+
+.invitation-kicker {
+  margin-bottom: .75rem;
+  color: var(--action-accent);
+  font-size: .8125rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.invitation-title {
+  font-size: clamp(2.25rem, 4.5vw, 4rem);
+  font-weight: 650;
+  letter-spacing: -.045em;
+  line-height: 1.05;
+  text-wrap: pretty;
+}
+
+.invitation-role {
+  margin-block: .75rem .25rem;
+  color: var(--ink-2);
+  font-size: 1.125rem;
+}
+
+.invitation-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .75rem;
+  padding-block: 1rem;
+  border-block: 1px solid var(--line);
+}
+
+.invitation-metrics dt,
+.invitation-dates dt,
+.invitation-note {
+  color: var(--ink-2);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.invitation-metrics dd {
+  margin-top: .125rem;
+  font-size: clamp(1.125rem, 2vw, 1.5rem);
+  font-weight: 600;
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.invitation-dates {
+  display: grid;
+  gap: .5rem;
+  font-size: .875rem;
+}
+
+.invitation-dates > div {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: .75rem;
+  align-items: baseline;
+}
+
+.invitation-preparation {
+  display: grid;
+  gap: .5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.invitation-setup {
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.invitation-setup h2 {
+  font-size: clamp(1.375rem, 2.5vw, 1.75rem);
+  font-weight: 650;
+  letter-spacing: -.03em;
+  line-height: 1.2;
+}
+
+.invitation-step {
+  display: grid;
+  gap: .5rem;
+  padding-block: 1rem;
+}
+
+.invitation-step:first-of-type {
+  padding-top: 1.5rem;
+}
+
+.invitation-step + .invitation-step,
+.invitation-footer {
+  border-top: 1px solid var(--line);
+}
+
+.invitation-step h3 {
+  font-weight: 600;
+}
+
+.invitation-controls {
+  display: grid;
+  align-items: end;
+  gap: .5rem;
+}
+
+.invitation-setup .field-control {
+  border-radius: 4px;
+}
+
+.invitation-setup select {
+  text-overflow: ellipsis;
+}
+
+.invitation-setup input::file-selector-button {
+  margin-inline-end: .625rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.invitation-secondary {
+  justify-self: start;
+  border-radius: 4px;
+  text-align: center;
+}
+
+.invitation-resume-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+
+.invitation-text-action {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: .375rem;
+  color: var(--ink-2);
+  font-size: .875rem;
+  font-weight: 500;
+  transition: color var(--motion-fast);
+}
+
+.invitation-text-action:hover:not(:disabled) {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.invitation-text-action svg {
+  flex: none;
+  transition: transform var(--motion-fast);
+}
+
+.invitation-text-action[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.invitation-mic-status {
+  display: flex;
+  align-items: center;
+  gap: .375rem;
+  margin-top: .25rem;
+}
+
+.invitation-mic-status svg {
+  flex: none;
+  color: var(--action-accent);
+}
+
+.invitation-consent label {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  align-items: start;
+  gap: .75rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.invitation-consent input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-top: .25rem;
+  accent-color: var(--action-accent);
+  cursor: pointer;
+}
+
+.invitation-consent .invitation-note {
+  margin: .375rem 0 0 2rem;
+}
+
+.invitation-footer {
+  display: grid;
+  align-items: center;
+  gap: .75rem;
+  padding-top: 1.25rem;
+}
+
+.invitation-primary {
+  display: inline-flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: .625rem;
+  padding: .625rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--action-accent);
+  color: var(--on-action-accent);
+  font-weight: 600;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+.invitation-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--action-accent), var(--on-action-accent) 12%);
+}
+
+.invitation-primary:disabled {
+  border-color: var(--line);
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+@media (min-width: 32rem) {
+  .invitation-controls,
+  .invitation-microphone,
+  .invitation-footer {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .75rem;
+  }
+
+  .invitation-microphone {
+    align-items: center;
+  }
+}
+
+@media (min-width: 56rem) {
+  .invitation-grid {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+    gap: clamp(2rem, 5vw, 5rem);
+  }
+
+  .invitation-overview {
+    gap: 2rem;
+  }
+}

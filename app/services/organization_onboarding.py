@@ -19,11 +19,29 @@ def record_event(db: Session, organization_id: uuid.UUID, actor_id: uuid.UUID, a
     ))
 
 
+def check_workspace_membership(db: Session, user: User, organization_id: uuid.UUID, role: OrganizationRole):
+    # Serialize membership writes for this account across organization boundaries.
+    db.execute(select(User.id).where(User.id == user.id).with_for_update()).scalar_one()
+    if role == OrganizationRole.STUDENT and user.account_type == "organization":
+        raise HTTPException(403, "Use a student account to join an organization.")
+    other_workspace = select(OrganizationMembership.id).where(
+        OrganizationMembership.user_id == user.id, OrganizationMembership.organization_id != organization_id,
+    )
+    if role == OrganizationRole.STUDENT:
+        other_workspace = other_workspace.where(OrganizationMembership.role != OrganizationRole.STUDENT)
+    if db.scalar(other_workspace.limit(1)) is not None:
+        raise HTTPException(409, "This account already belongs to another organization workspace.")
+
+
 def provision_organization(
     db: Session, *, owner_id: uuid.UUID, actor_id: uuid.UUID, name: str, kind: OrganizationKind,
     slug: str | None = None, website: str | None = None, institution_details: str | None = None,
 ) -> Organization:
     organization_id = uuid.uuid4()
+    owner = db.get(User, owner_id)
+    if owner is None:
+        raise HTTPException(404, "Owner account not found.")
+    check_workspace_membership(db, owner, organization_id, OrganizationRole.OWNER)
     self_service = slug is None
     if slug is None:
         ascii_name = normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
@@ -94,6 +112,7 @@ def join_student_workspace(db: Session, user: User, code: str) -> Organization:
         if membership.role != OrganizationRole.STUDENT or not membership.active:
             raise HTTPException(409, "This account already has a different or inactive membership. Contact your organization.")
         return organization
+    check_workspace_membership(db, user, organization.id, OrganizationRole.STUDENT)
     membership = OrganizationMembership(
         id=uuid.uuid4(), organization_id=organization.id, user_id=user.id,
         role=OrganizationRole.STUDENT, display_name=user.display_name, active=True,

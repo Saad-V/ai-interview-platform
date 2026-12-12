@@ -13,7 +13,7 @@ from app.schemas.organization import OrganizationSettings, OrganizationView, Sta
 from app.services.billing import aware, now_utc
 from app.services.identity_invitations import renew_invitation
 from app.services.organization_access import MEMBERSHIP_MANAGERS
-from app.services.organization_onboarding import record_event
+from app.services.organization_onboarding import check_workspace_membership, record_event
 
 router = APIRouter(tags=["Organization onboarding"])
 
@@ -72,6 +72,9 @@ def create_invitation(organization_id: uuid.UUID, payload: StaffInvitationCreate
         raise HTTPException(422, "Use the student roster for student invitations.")
     check_role_write(actor, payload.role)
     email = str(payload.email).lower()
+    target = db.scalar(select(User).where(func.lower(User.email) == email))
+    if target is not None:
+        check_workspace_membership(db, target, organization_id, payload.role)
     member = db.scalar(select(OrganizationMembership.id).join(User, User.id == OrganizationMembership.user_id).where(
         OrganizationMembership.organization_id == organization_id, func.lower(User.email) == email,
     ))

@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
+import { ArrowRight, ChevronDown, Mail } from 'lucide-react';
 import api from '../../services/api';
 import { ActionError } from './WorkspaceLayout';
 import type { InterviewReport } from '../../types/interview';
 import ResumeVersions from './ResumeVersions';
-import { buttonClass, downloadDocument, fieldClass, formatInTimezone, useWorkspaceContext, type Workspace } from '../../services/workspace';
+import { downloadDocument, fieldClass, formatInTimezone, useWorkspaceContext, type Workspace } from '../../services/workspace';
+import './student-workspace.css';
 
 type Profile = {
   display_name: string | null; student_number: string | null; department: string | null;
@@ -29,7 +31,7 @@ export default function StudentPage({ section = 'overview' }: { section?: Sectio
   const organizations = access.organizations.filter(({ role }) => role === 'student');
   const selected = slug ? organizations.find((org) => org.slug === slug) : organizations[0];
 
-  return <div className="space-y-6">
+  return <div className="student-workspace">
     <h1 className="editorial text-4xl">{{
       overview: 'Student overview', upcoming: 'Upcoming interviews', reports: 'Reports and feedback',
       history: 'Interview history', profile: 'Resume and profile',
@@ -84,104 +86,189 @@ function StudentWorkspace({ org, userId, section }: { org: Workspace; userId: st
   const practice = latestFindings.filter((item) => item.kind === 'practice');
   const nextInvitation = invitations.data?.[0];
 
-  return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-2xl font-semibold">{org.name}</h2>
-      </div>
-      <ActionError error={dashboard.error ?? history.error ?? invitations.error} />
-      {section === 'overview' && <div className="grid gap-4 md:grid-cols-2">
-        <section className="card space-y-3 p-5">
-          <h3 className="font-semibold">Next interview</h3>
-          {nextInvitation ? <InvitationSummary item={nextInvitation} /> :
-            <p className="text-sm text-text-secondary">{invitations.isPending ? 'Checking invitations…' : 'No upcoming interviews.'}</p>}
-          <Link className="text-link text-sm" to={`${base}/upcoming`}>Upcoming interviews</Link>
-        </section>
-        <section className="card space-y-3 p-5">
-          <h3 className="font-semibold">Latest feedback</h3>
-          {latest ? <>
-            <p className="text-2xl font-semibold">{latest.score === null ? 'Qualitative report' : `${latest.score} / 100`}</p>
-            <p className="text-sm">{practice[0]?.observation ?? latestFindings[0]?.observation ?? latest.report.summary}</p>
-            <Link className="text-link text-sm" to={`/sessions/${latest.id}`} state={{ backTo: `${base}/reports` }}>Read latest report</Link>
-          </> : <p className="text-sm text-text-secondary">{history.isPending ? 'Loading feedback…' : 'Feedback appears after an interview is evaluated.'}</p>}
-        </section>
-        {Boolean(practice.length || nextInvitation?.preparation) && <section className="card space-y-2 p-5 md:col-span-2">
-          <h3 className="font-semibold">Your preparation</h3>
-          {nextInvitation?.preparation && <p className="whitespace-pre-wrap text-sm">{nextInvitation.preparation}</p>}
-          <ol className="list-decimal space-y-2 pl-5 text-sm">{practice.slice(0, 3).map((item) =>
+  if (section === 'overview') return <div className="student-overview-grid">
+    <section className="student-next-interview" aria-labelledby="student-next-interview">
+      <h2 id="student-next-interview" className="student-overview-label">Next interview</h2>
+      <ActionError error={invitations.error} />
+      {nextInvitation ? <>
+        <InvitationSummary item={nextInvitation} featured />
+        <Link className="student-action student-primary" to={`${base}/upcoming`}>
+          View upcoming interviews <ArrowRight size={18} aria-hidden="true" />
+        </Link>
+      </> : invitations.isPending ? <p role="status" className="text-text-secondary">Checking invitations…</p>
+        : !invitations.isError && <p className="text-text-secondary">No upcoming interviews.</p>}
+    </section>
+
+    <section className="student-latest-feedback" aria-labelledby="student-latest-feedback">
+      <h2 id="student-latest-feedback" className="student-overview-label">Latest feedback</h2>
+      <ActionError error={history.error} />
+      {latest ? <>
+        <p className="student-overview-score">{latest.score === null ? 'Qualitative report' : <>
+          {latest.score}<span className="text-base font-medium text-text-secondary"> / 100</span>
+        </>}</p>
+        <p className="text-text-secondary">{practice[0]?.observation ?? latestFindings[0]?.observation ?? latest.report.summary}</p>
+        <Link className="student-action student-text-link" to={`/sessions/${latest.id}`} state={{ backTo: `${base}/reports` }}>
+          Read latest report <ArrowRight size={16} aria-hidden="true" />
+        </Link>
+      </> : history.isPending ? <p role="status" className="text-text-secondary">Loading feedback…</p>
+        : !history.isError && <p className="text-text-secondary">Feedback will appear after your interview is evaluated.</p>}
+    </section>
+
+    {Boolean(practice.length || nextInvitation?.preparation) && <details className="student-disclosure student-preparation">
+      <summary><span>Interview preparation</span><ChevronDown size={18} aria-hidden="true" /></summary>
+      <div className="student-preparation-content">
+        {nextInvitation?.preparation && <div>
+          <p className="font-semibold">Interview instructions</p>
+          <p className="whitespace-pre-wrap text-text-secondary">{nextInvitation.preparation}</p>
+        </div>}
+        {practice.length > 0 && <div>
+          <p className="font-semibold">Practice suggestions</p>
+          <ol className="mt-1 list-decimal space-y-2 pl-5 text-text-secondary">{practice.slice(0, 3).map((item) =>
             <li key={item.criterion_id}>{item.practice}</li>)}</ol>
-        </section>}
+        </div>}
+      </div>
+    </details>}
+  </div>;
+
+  if (section === 'upcoming') return <div className="student-page-content">
+    <ActionError error={invitations.error} />
+    {invitations.isPending && <p className="text-text-secondary" role="status">Checking invitations…</p>}
+    {invitations.data?.length === 0 && <div className="student-empty">
+      <h2>No upcoming interviews</h2>
+      <p>Your organization will email you when it sends a new invitation.</p>
+    </div>}
+    {Boolean(invitations.data?.length) && <>
+      <p className="student-invite-note"><Mail size={18} aria-hidden="true" /> Start from the link in your invitation email.</p>
+      <ul className="student-list" aria-label="Active invitations">
+        {invitations.data?.map((item) => <li className="student-invitation-row" key={item.id}><InvitationSummary item={item} /></li>)}
+      </ul>
+    </>}
+  </div>;
+
+  if (section === 'reports' || section === 'history') {
+    const reports = section === 'reports';
+    const nextOffset = history.data?.next_offset;
+    return <div className="student-page-content">
+      <ActionError error={history.error} />
+      {history.isPending && <p role="status" className="text-text-secondary">{reports ? 'Loading reports…' : 'Loading interviews…'}</p>}
+      {history.data?.items.length === 0 && <div className="student-empty">
+        <h2>{reports ? 'No reports yet' : 'No interviews yet'}</h2>
+        <p>{reports ? 'Reports appear here after your interviews are evaluated.' : 'Your interview attempts will appear here.'}</p>
+        <Link className="student-action student-text-link" to={`${base}/${reports ? 'history' : 'upcoming'}`}>
+          {reports ? 'View interview history' : 'View upcoming interviews'} <ArrowRight size={16} aria-hidden="true" />
+        </Link>
       </div>}
-      {(section === 'reports' || section === 'history') && <section className="card space-y-3 p-5">
-        <h3 className="text-xl font-semibold">{section === 'reports' ? 'Interview reports' : 'Your interview activity'}</h3>
-        {history.isPending && <p role="status">Loading interviews…</p>}
-        {history.data?.items.length === 0 && <p className="text-text-secondary">No interviews to show.</p>}
-        <ul className="divide-y divide-border">{history.data?.items.map((item) =>
-          <li className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm" key={item.id}>
-            <div><Link className="text-link font-medium" to={`/sessions/${item.id}`} state={{ backTo: `${base}/${section}` }}>
-              {item.name ?? 'Interview'}{item.round_number && ` · Round ${item.round_number}`}</Link>
-              <p className="text-text-secondary">{new Date(item.created_at).toLocaleDateString()} · {(section === 'reports'
-                ? item.report_status ?? item.status : item.status).toLowerCase().replaceAll('_', ' ')}</p></div>
-            {item.score !== null && <span className="mono">{item.score} / 100</span>}
-          </li>)}</ul>
-        <div className="flex gap-4">
-          {offset > 0 && <button className="text-link" onClick={() => setOffset(Math.max(0, offset - 20))}>Previous interviews</button>}
-          {history.data?.next_offset != null && <button className="text-link" onClick={() => setOffset(history.data!.next_offset!)}>More interviews</button>}
+      {Boolean(history.data?.items.length) && <div>
+        <div className="student-session-header" aria-hidden="true">
+          <span>Interview</span>
+          <div className="student-session-meta">
+            <span>Interview date</span>
+            <span>{reports ? 'Report status' : 'Status'}</span>
+            {history.data?.items.some((item) => item.score !== null) && <span>Score</span>}
+          </div>
         </div>
-      </section>}
-      {section === 'upcoming' && <section className="card space-y-2 p-6">
-        <h3 className="text-xl font-semibold">Active invitations</h3>
-        <ActionError error={invitations.error} />
-        {invitations.data?.length === 0 && <p className="text-text-secondary">No active invitations.</p>}
-        {Boolean(invitations.data?.length) && <p className="text-sm">Open the link in your invitation email to start.</p>}
-        <ul className="divide-y divide-border">
-          {invitations.data?.map((item) => <li className="py-2" key={item.id}><InvitationSummary item={item} /></li>)}
-        </ul>
-      </section>}
-      {section === 'profile' && <ResumeVersions organizationId={org.id} userId={userId} />}
-      {section === 'profile' && profile && <form className="card grid gap-4 p-6 sm:grid-cols-2" onSubmit={(event) => {
-        event.preventDefault();
-        save.mutate(new FormData(event.currentTarget));
-      }}>
-        <h3 className="text-xl font-semibold sm:col-span-2">Student profile</h3>
-        <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border p-4 text-sm text-text-secondary sm:col-span-2 lg:grid-cols-4">
-          <div><dt>USN</dt><dd>{profile.student_number || 'Unassigned'}</dd></div>
-          <div><dt>Branch</dt><dd>{profile.department || 'Unassigned'}</dd></div>
-          <div><dt>Semester</dt><dd>{profile.semester ?? 'Unassigned'}</dd></div>
-          <div><dt>Year of study</dt><dd>{profile.year_of_study ?? 'Unassigned'}</dd></div>
-        </dl>
-        <label>Display name<input className={fieldClass} name="display_name" maxLength={120} defaultValue={profile.display_name ?? ''} /></label>
-        <label>Professional profile URL<input className={fieldClass} name="professional_url" type="url" maxLength={500} defaultValue={profile.professional_url ?? ''} /></label>
-        <label>Skills<textarea className={fieldClass} name="skills" maxLength={1000} defaultValue={profile.skills ?? ''} /></label>
-        <label>Education<textarea className={fieldClass} name="education" maxLength={1200} defaultValue={profile.education ?? ''} /></label>
-        <label className="sm:col-span-2">Projects and experience<textarea className={fieldClass} name="experience" maxLength={2000} defaultValue={profile.experience ?? ''} /></label>
-        <div><button className={buttonClass} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save profile'}</button></div>
-        {save.isSuccess && <p role="status">Profile saved.</p>}
-        <ActionError error={save.error} />
-      </form>}
-      {section === 'profile' && <section className="card space-y-3 p-6">
-        <h3 className="text-xl font-semibold">Recent interview resumes</h3>
-        <ActionError error={resumes.error ?? download.error} />
-        {resumes.data?.length === 0 && <p className="text-text-secondary">No resumes uploaded for this organization.</p>}
-        <ul className="divide-y divide-border">
-          {resumes.data?.map((resume) => <li className="flex flex-wrap justify-between gap-2 py-3" key={resume.id}>
-            <div>
-              <p className="break-all">{resume.original_filename}</p>
-            </div>
-            <button className="text-link text-sm" type="button" disabled={download.isPending} onClick={() => download.mutate(resume)}>Download</button>
+        <ul className="student-list" aria-label={reports ? 'Interview reports' : 'Interview activity'}>
+          {history.data?.items.map((item) => <li key={item.id}>
+            <Link className="student-session-row" to={`/sessions/${item.id}`} state={{ backTo: `${base}/${section}` }}>
+              <div>
+                <span className="student-row-title">{item.name ?? 'Interview'}</span>
+                {item.round_number != null && <p className="text-sm text-text-secondary">Round {item.round_number}</p>}
+              </div>
+              <dl className="student-session-meta">
+                <div><dt>Interview date</dt><dd><time dateTime={item.created_at}>{formatInTimezone(item.created_at, localTimezone)}</time></dd></div>
+                <div><dt>{reports ? 'Report status' : 'Status'}</dt><dd className="capitalize">{(reports ? item.report_status ?? item.status : item.status).toLowerCase().replaceAll('_', ' ')}</dd></div>
+                {item.score !== null && <div><dt>Score</dt><dd>{item.score} / 100</dd></div>}
+              </dl>
+              <ArrowRight className="student-row-arrow" size={18} aria-hidden="true" />
+            </Link>
           </li>)}
         </ul>
-      </section>}
-    </>
-  );
+      </div>}
+      {(offset > 0 || nextOffset != null) && <div className="flex flex-wrap gap-4">
+        {offset > 0 && <button className="student-action student-text-link" type="button" onClick={() => setOffset(Math.max(0, offset - 20))}>Previous interviews</button>}
+        {nextOffset != null && <button className="student-action student-text-link" type="button" onClick={() => setOffset(nextOffset)}>More interviews</button>}
+      </div>}
+    </div>;
+  }
+
+  const academicDetails = [
+    ['USN', profile?.student_number], ['Branch', profile?.department],
+    ['Semester', profile?.semester], ['Year of study', profile?.year_of_study],
+  ];
+  return <div className="student-profile-grid">
+    <div className="student-page-content">
+      <ResumeVersions organizationId={org.id} userId={userId} />
+      <ActionError error={resumes.error} />
+      {resumes.isPending && <p role="status" className="text-text-secondary">Loading recent interview resumes…</p>}
+      {Boolean(resumes.data?.length) && <details className="student-disclosure">
+        <summary><span>Recent interview resumes</span><ChevronDown size={18} aria-hidden="true" /></summary>
+        <ActionError error={download.error} />
+        <ul className="student-document-list">
+          {resumes.data?.map((resume) => <li key={resume.id}>
+            <span>{resume.original_filename}</span>
+            <button className="student-action student-text-link" type="button" disabled={download.isPending}
+              aria-label={`Download ${resume.original_filename}`} onClick={() => download.mutate(resume)}>
+              {download.isPending && download.variables?.id === resume.id ? 'Downloading…' : 'Download'}
+            </button>
+          </li>)}
+        </ul>
+      </details>}
+    </div>
+
+    <section className="student-panel" aria-labelledby="student-profile-title">
+      <h2 id="student-profile-title" className="student-panel-title">Student profile</h2>
+      {dashboard.isPending && <p role="status" className="text-text-secondary">Loading profile…</p>}
+      <ActionError error={dashboard.error} />
+      {profile && <>
+        <div className="student-academic">
+          <h3 className="font-semibold">Academic details</h3>
+          {academicDetails.some(([, value]) => value != null && value !== '') ? <dl>
+            {academicDetails.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || 'Unassigned'}</dd></div>)}
+          </dl> : <p className="text-sm text-text-secondary">Your organization hasn’t assigned academic details yet.</p>}
+        </div>
+        <form className="student-profile-form" onSubmit={(event) => {
+          event.preventDefault();
+          save.mutate(new FormData(event.currentTarget));
+        }}>
+          <div className="student-profile-fields">
+            <label>Display name<input className={fieldClass} name="display_name" maxLength={120} autoComplete="name" defaultValue={profile.display_name ?? ''} /></label>
+            <label>Professional profile URL<input className={fieldClass} name="professional_url" type="url" maxLength={500} defaultValue={profile.professional_url ?? ''} /></label>
+            <label>Skills<textarea className={fieldClass} name="skills" rows={3} maxLength={1000} defaultValue={profile.skills ?? ''} /></label>
+            <label>Education<textarea className={fieldClass} name="education" rows={3} maxLength={1200} defaultValue={profile.education ?? ''} /></label>
+            <label className="student-profile-wide">Projects and experience<textarea className={fieldClass} name="experience" rows={3} maxLength={2000} defaultValue={profile.experience ?? ''} /></label>
+          </div>
+          <ActionError error={save.error} />
+          <div className="student-form-actions">
+            <button className="student-action student-primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save profile'}</button>
+            {save.isSuccess && <p role="status" className="text-sm text-text-secondary">Profile saved.</p>}
+          </div>
+        </form>
+      </>}
+    </section>
+  </div>;
 }
 
-function InvitationSummary({ item }: { item: Invitation }) {
-  const deadline = item.timezone ? formatInTimezone(item.expires_at, item.timezone) : new Date(item.expires_at).toLocaleString();
-  return <div className="space-y-1 text-sm">
-    <p className="font-semibold">{item.title || item.name}{item.round_number && ` · Round ${item.round_number}`}</p>
-    <p>{[item.company, item.role].filter(Boolean).join(' · ')}</p>
-    {item.opens_at && item.timezone && <p>Opens {formatInTimezone(item.opens_at, item.timezone)}</p>}
-    <p className="text-text-secondary">Complete by {deadline}</p>
-  </div>;
+const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+function InvitationSummary({ item, featured = false }: { item: Invitation; featured?: boolean }) {
+  const timezone = item.timezone ?? localTimezone;
+  const context = [item.round_number && `Round ${item.round_number}`, item.role, item.company].filter(Boolean).join(' · ');
+  const Heading = featured ? 'h3' : 'h2';
+
+  return <>
+    <div>
+      <Heading className={featured ? 'student-interview-title' : 'student-row-title'}>{item.title || item.name}</Heading>
+      {context && <p className="mt-1 text-text-secondary">{context}</p>}
+    </div>
+    <dl className="student-interview-dates">
+      {item.opens_at && <div>
+        <dt>Opens</dt>
+        <dd><time dateTime={item.opens_at}>{formatInTimezone(item.opens_at, timezone)}</time></dd>
+      </div>}
+      <div>
+        <dt>Complete by</dt>
+        <dd><time dateTime={item.expires_at}>{formatInTimezone(item.expires_at, timezone)}</time></dd>
+      </div>
+    </dl>
+  </>;
 }

@@ -96,7 +96,7 @@ export default function PlatformBillingPage({ usageOnly = false }: { usageOnly?:
             'Completed': portfolio.data.completed,
           }).map(([label, value]) => <div key={label}><dt className="text-sm">{label}</dt><dd className="text-2xl font-semibold">{value}</dd></div>)}
         </dl>
-        {portfolio.data.items.length ? <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+        {portfolio.data.items.length ? <div className="table-region" role="region" aria-label="Monthly business overview" tabIndex={0}><table className="data-table min-w-[34rem] text-sm">
           <thead><tr className="border-b border-border">
             {['Organization', 'Estimated sales', 'Provider cost', 'Overhead', 'Estimated margin'].map((label) => <th className="p-2" key={label} scope="col">{label}</th>)}
           </tr></thead>

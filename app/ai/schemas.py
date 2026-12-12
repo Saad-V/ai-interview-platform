@@ -181,21 +181,31 @@ class InterviewQuestionSchema(BaseModel):
         return self
 
 
-class InterviewSectionSchema(BaseModel):
+class GeneratedInterviewSectionSchema(BaseModel):
     category: InterviewSectionCategory
     title: str
     objective: str
-    weight: int
     questions: list[InterviewQuestionSchema] = Field(default_factory=list)
 
 
-class InterviewBlueprintSchema(BaseModel):
+class InterviewSectionSchema(GeneratedInterviewSectionSchema):
+    weight: int
+
+
+class InterviewBlueprintFields(BaseModel):
     design_version: str = INTERVIEW_DESIGN_VERSION
     rubric_version: str = RUBRIC_VERSION
     duration_minutes: int
     difficulty: InterviewDifficulty
     overall_focus: list[str] = Field(default_factory=list)
     interview_instructions: str
+
+
+class GeneratedInterviewBlueprintSchema(InterviewBlueprintFields):
+    sections: list[GeneratedInterviewSectionSchema] = Field(default_factory=list)
+
+
+class InterviewBlueprintSchema(InterviewBlueprintFields):
     sections: list[InterviewSectionSchema] = Field(default_factory=list)
 
     @model_validator(mode="after")

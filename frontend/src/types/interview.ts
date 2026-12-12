@@ -75,6 +75,8 @@ export interface QuestionResponse {
   total_main_questions: number;
   action: 'START' | 'PROBE' | 'CLARIFY' | 'ADVANCE';
   interviewer_message: string;
+  sections?: [category: string, completed: number, total: number][];
+  section_category?: string | null;
 }
 
 export interface VoiceMetrics {

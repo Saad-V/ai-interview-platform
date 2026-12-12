@@ -94,7 +94,7 @@ export default function PlatformPage() {
   function fieldProps(name: OrganizationField, hint?: string) {
     return {
       id: `organization-${name}`, name,
-      className: `${fieldClass} mt-1 ${fieldErrors[name] ? 'border-red-700' : ''}`,
+      className: `${fieldClass} mt-1`,
       'aria-invalid': fieldErrors[name] ? true : undefined,
       'aria-describedby': fieldErrors[name] ? `organization-${name}-error` : hint,
       onChange: () => clearField(name),
@@ -105,7 +105,7 @@ export default function PlatformPage() {
     const error = fieldErrors[field];
     if (!error && !hint) return null;
     return <p id={`organization-${field}-${error ? 'error' : 'hint'}`}
-      className={`mt-1 text-sm ${error ? 'font-medium text-red-700' : 'text-text-secondary'}`}>{error ?? hint}</p>;
+      className={`mt-1 text-sm ${error ? 'font-medium text-danger' : 'text-text-secondary'}`}>{error ?? hint}</p>;
   }
 
   function openForm(organization: Organization) {
@@ -185,7 +185,7 @@ export default function PlatformPage() {
             {feedback('kind')}
           </div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="active" defaultChecked={editing.active} /> Active</label>
-          {formError && <p className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 sm:col-span-2" role="alert">{formError}</p>}
+          {formError && <p className="action-error sm:col-span-2" role="alert">{formError}</p>}
           <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
             <button className={buttonClass}>{save.isPending ? 'Saving…' : 'Save changes'}</button>
             <button className="text-link text-sm" type="button" onClick={() => { setEditing(null); showErrors({}); }}>Cancel</button>
@@ -198,7 +198,7 @@ export default function PlatformPage() {
           <div className="flex flex-wrap gap-2" aria-label="Filter organizations">
             {(['current', 'deleted'] as const).map((value) => <button key={value} type="button" disabled={changing}
               aria-pressed={view === value}
-              className={`rounded-md border border-border px-3 py-1.5 text-sm ${view === value ? 'bg-primary text-white' : 'bg-background'}`}
+              className={`secondary-action ${view === value ? 'bg-primary-muted font-semibold text-text-primary' : 'bg-background'}`}
               onClick={() => { setView(value); setConfirmDelete(null); lifecycle.reset(); }}>
               {value === 'current' ? 'Current' : 'Deleted'}
             </button>)}
@@ -228,15 +228,15 @@ export default function PlatformPage() {
                     {org.active && workspaceIds.has(org.id) && <Link className="text-link" to={`/organization/${org.slug}`}>Open workspace</Link>}
                     {!org.active && <button className="text-link" type="button" disabled={changing} onClick={() => lifecycle.mutate({ organization: org, action: 'activate' })}>Activate</button>}
                     <button className="text-link" type="button" disabled={changing} aria-label={`Edit ${org.name}`} onClick={() => openForm(org)}>Edit</button>
-                    <button className="text-link text-red-800" type="button" disabled={changing} aria-label={`Delete ${org.name}`}
+                    <button className="text-link text-danger" type="button" disabled={changing} aria-label={`Delete ${org.name}`}
                       onClick={() => { lifecycle.reset(); setConfirmDelete(org); }}>Delete</button>
                   </>}
               </div>
             </div>
-            {confirmDelete?.id === org.id && <div className="mt-3 space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm" role="group" aria-label={`Delete ${org.name}`}>
+            {confirmDelete?.id === org.id && <div className="mt-3 space-y-3 rounded-lg border border-danger-line bg-danger-surface p-4 text-sm" role="group" aria-label={`Delete ${org.name}`}>
               <p>Move <strong>{org.name}</strong> to Deleted? Members will lose workspace access. Interviews, billing, and membership history will be kept.</p>
               <div className="flex flex-wrap items-center gap-4">
-                <button className="rounded-md bg-red-800 px-3 py-2 font-medium text-white disabled:opacity-50" type="button"
+                <button className="min-h-11 rounded-md bg-danger px-3 py-2 font-medium text-on-danger disabled:opacity-50" type="button"
                   disabled={changing} onClick={() => lifecycle.mutate({ organization: org, action: 'delete' })}>Delete organization</button>
                 <button className="text-link" type="button" disabled={lifecycle.isPending} onClick={() => setConfirmDelete(null)}>Cancel deletion</button>
               </div>

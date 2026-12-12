@@ -10,7 +10,7 @@ interface BrowserRecognition {
   onresult: ((event: { results: ArrayLike<BrowserResult> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
-  start(): void;
+  start(track?: MediaStreamTrack): void;
   stop(): void;
   abort(): void;
 }
@@ -63,6 +63,7 @@ export function useSpeechRecognition() {
     onTranscript: (final: string, interim: string) => void,
     onError: (message: string) => void,
     onEnd: () => void,
+    track?: MediaStreamTrack,
   ) => {
     const voiceWindow = window as VoiceWindow;
     const Recognition = voiceWindow.SpeechRecognition ?? voiceWindow.webkitSpeechRecognition;
@@ -94,7 +95,15 @@ export function useSpeechRecognition() {
     };
     active.current = recognition;
     try {
-      recognition.start();
+      if (track) {
+        try {
+          recognition.start(track);
+        } catch {
+          recognition.start();
+        }
+      } else {
+        recognition.start();
+      }
     } catch (error) {
       cancelListening();
       throw error;

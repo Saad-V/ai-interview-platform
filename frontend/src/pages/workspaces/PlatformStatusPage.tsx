@@ -24,15 +24,15 @@ export default function PlatformStatusPage({ operations = false }: { operations?
     {status.data && <Metrics values={Object.fromEntries(Object.entries(status.data).flatMap(([label, value]) => typeof value === 'number' ? [[
       label[0].toUpperCase() + label.slice(1).replaceAll('_', ' '), value,
     ]] : []))} />}
-    {operations && Array.isArray(status.data?.voice_latency) && <section className="card space-y-3 overflow-x-auto p-5">
-      <h2 className="text-xl font-semibold">Voice latency in the last 24 hours</h2>
-      {status.data.voice_latency.length ? <table className="w-full text-left text-sm">
+    {operations && Array.isArray(status.data?.voice_latency) && <section className="section-rule space-y-3">
+      <h2 id="voice-latency" className="text-xl font-semibold">Voice latency in the last 24 hours</h2>
+      {status.data.voice_latency.length ? <div className="table-region" role="region" aria-labelledby="voice-latency" tabIndex={0}><table className="data-table text-sm">
         <thead><tr><th scope="col">Stage</th><th scope="col">Samples</th><th scope="col">p50</th><th scope="col">p95</th></tr></thead>
         <tbody>{status.data.voice_latency.map((row) => <tr className="border-t border-border" key={row.metric}>
           <th className="py-2 font-medium" scope="row">{row.metric}</th>
           <td>{row.count}</td><td>{row.p50_ms} ms</td><td>{row.p95_ms} ms</td>
         </tr>)}</tbody>
-      </table> : <p className="text-sm text-text-secondary">No latency samples recorded yet.</p>}
+      </table></div> : <p className="text-sm text-text-secondary">No latency samples recorded yet.</p>}
     </section>}
   </div>;
 }
