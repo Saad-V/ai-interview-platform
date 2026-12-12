@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from websockets.exceptions import WebSocketException
 
-from app.api.dependencies import require_owned_interview_session
+from app.api.dependencies import require_playable_interview
 from app.core.config import settings
 from app.core.enums import InterviewStatus
 from app.core.security import create_speech_ticket, decode_speech_ticket
@@ -35,11 +35,11 @@ class VoiceHello(BaseModel):
 
 def check_enabled():
     if not settings.sarvam_speech_enabled or not settings.sarvam_api_key:
-        raise HTTPException(503, "Managed speech is unavailable. Use browser voice or typed answers.")
+        raise HTTPException(503, "Managed speech is unavailable. Use browser voice.")
 
 
 @router.post("/{session_id}/voice-ticket")
-def issue_voice_ticket(payload: VoiceRequest, interview: InterviewSession = Depends(require_owned_interview_session)):
+def issue_voice_ticket(payload: VoiceRequest, interview: InterviewSession = Depends(require_playable_interview)):
     check_enabled()
     if interview.status != InterviewStatus.IN_PROGRESS or interview.runtime_version != payload.runtime_version:
         raise HTTPException(409, "Reconnect to continue from the current question.")
@@ -74,6 +74,9 @@ async def transcribe(session_id: uuid.UUID, client: WebSocket):
     duration = None
     request_id = None
     disconnected = False
+    last_speech_end = None
+    final_after_speech_ms = None
+    voiced_segments = 0
     outcome = "interrupted"
     tasks = []
 
@@ -111,17 +114,24 @@ async def transcribe(session_id: uuid.UUID, client: WebSocket):
                 raise ValueError("Invalid speech control message.")
 
     async def forward_transcript(provider):
-        nonlocal first_partial, first_final, duration, request_id, outcome
+        nonlocal first_partial, first_final, duration, request_id, outcome, last_speech_end, voiced_segments, final_after_speech_ms
         async for raw_event in provider:
             event = json.loads(raw_event)
             kind = event.get("event")
             if kind == "session.begin":
                 request_id = event.get("request_id") or event.get("session_id")
                 await client.send_json({"type": "ready"})
+            elif kind == "vad.speech_start":
+                last_speech_end = None
+            elif kind == "vad.speech_end":
+                voiced_segments += 1
+                last_speech_end = monotonic()
             elif kind in {"transcript.partial", "transcript.final"}:
                 final = kind == "transcript.final"
                 if final:
                     first_final = first_final or monotonic()
+                    if last_speech_end is not None and final_after_speech_ms is None:
+                        final_after_speech_ms = round((monotonic() - last_speech_end) * 1000)
                 else:
                     first_partial = first_partial or monotonic()
                 if not disconnected:
@@ -169,6 +179,8 @@ async def transcribe(session_id: uuid.UUID, client: WebSocket):
                     "first_partial_ms": max(0, round((first_partial - first_frame) * 1000)) if first_partial and first_frame else None,
                     "first_final_ms": max(0, round((first_final - first_frame) * 1000)) if first_final and first_frame else None,
                     "provider_duration_reported": duration is not None, "language": hello.language,
+                    "voiced_segments": voiced_segments,
+                    "final_after_speech_ms": final_after_speech_ms,
                 },
                 request_id if isinstance(request_id, str) else None, confirmed=duration is not None or bytes_sent == 0,
             )
@@ -189,7 +201,7 @@ async def close_client(client: WebSocket, code: int = 1000):
 
 
 @router.post("/{session_id}/speak")
-def speak(payload: VoiceRequest, interview: InterviewSession = Depends(require_owned_interview_session)):
+def speak(payload: VoiceRequest, interview: InterviewSession = Depends(require_playable_interview)):
     check_enabled()
     lease = speech.take_lease(interview.id, interview.user_id, payload.runtime_version, "tts")
     request_body = speech.synthesizer_payload(lease, payload.language)

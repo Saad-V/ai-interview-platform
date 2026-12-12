@@ -4,11 +4,13 @@ import { Volume2 } from "lucide-react";
 interface ReplayButtonProps {
   onReplay: () => void;
   disabled?: boolean;
+  label: string;
 }
 
 export default function ReplayButton({
   onReplay,
   disabled = false,
+  label,
 }: ReplayButtonProps) {
   return (
     <motion.button
@@ -21,7 +23,7 @@ export default function ReplayButton({
       }`}
     >
       <Volume2 className="w-4 h-4" />
-      Replay
+      {label}
     </motion.button>
   );
 }

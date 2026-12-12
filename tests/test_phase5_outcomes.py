@@ -2,24 +2,29 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.enums import InterviewStatus
+from app.core.config import settings
 from app.models.campaign import CampaignAttempt
 from app.models.conversation_turn import ConversationTurn
 from app.models.evaluation_job import EvaluationJob
 from app.models.interview_blueprint import InterviewBlueprint
 from app.models.interview_session import InterviewSession
+from app.models.integrations import ReportEmail
 from app.models.report import Report
 from app.repositories.evaluation_job_repository import evaluation_job_repository as queue
 from app.repositories.interview_runtime_repository import InterviewRuntimeRepository
 from app.schemas.report import ReportCreate
 from app.services.answer_evaluation_service import evaluate_answer
 from app.workers.evaluation_worker import EvaluationWorker, project_terminal_failure
+from app.workers import organization_worker
 from test_evaluation_worker import _blueprint, _evaluation
-from test_organization_workspaces import create_session, workspace_engine, workspaces  # noqa: F401
+from test_organization_workspaces import seed_existing_session, workspace_engine, workspaces  # noqa: F401
+from test_phase3_workflows import resend_event, set_resend_signing_secret
 from test_phase3_workflows import commerce, configure_policy, make_campaign, upload_version  # noqa: F401
 
 
@@ -67,6 +72,7 @@ def test_evaluation_to_student_and_audited_campaign_release(commerce, monkeypatc
     assert result.status_code == 200, result.text
     report = result.json()
     assert report["evidence_coverage"] == {"verified": verified, "total": 4}
+    assert len(report["question_feedback"][0]["judgments"]) == verified
     assert report["overall_score"] == overall
     history = request("GET", f"/interview-sessions/{session_id}/turns", "student_a").json()
     assert history[0]["evaluation"]["criteria"][0]["awarded_score"] == (3 if verified else None)
@@ -74,6 +80,9 @@ def test_evaluation_to_student_and_audited_campaign_release(commerce, monkeypatc
     for finding in report["findings"]:
         for span in finding["spans"]:
             assert history[0]["candidate_answer"][span["start"]:span["end"]] == span["quote"]
+    if verified:
+        coverage = next(finding for finding in report["findings"] if finding["criterion_id"] == "COVERAGE")
+        assert "latency" in coverage["observation"] and coverage["why_it_matters"]
     trend = request("GET", f"/student/organizations/{a}/performance", "student_a").json()
     assert [row["resume_version_id"] for row in trend] == ([version["id"]] if verified else [])
     assert request("GET", f"/student/organizations/{b}/performance", "student_a").json() == []
@@ -99,14 +108,17 @@ def test_evaluation_to_student_and_audited_campaign_release(commerce, monkeypatc
         analytics = request("GET", outcomes, "owner_a").json()
         assert analytics["scored"] == 1 and analytics["average_score"] == 70
         assert analytics["competencies"]["COVERAGE"] == {"verified": 1, "gaps": 1}
+        assert analytics["breakdown"]["departments"][0]["average_score"] == 70
+        overview = request("GET", f"/organizations/{a}/operations-summary", "interviewer").json()
+        assert overview["average_score"] == 70 and overview["competencies"]["COVERAGE"]["gaps"] == 1
         assert request("PUT", release, "administrator", json={"released": False}).status_code == 200
         assert request("GET", detail, "interviewer").status_code == 404
         assert request("GET", report_path, "student_a").json()["overall_score"] == 70
 
 
 def test_worker_fences_reclaimed_generation_and_projects_expired_report(workspaces):
-    request, _, a, _, engine = workspaces
-    session_id = uuid.UUID(create_session(request, "student_a", a))
+    request, ids, a, _, engine = workspaces
+    session_id = uuid.UUID(seed_existing_session(engine, ids["student_a"], a))
     queue_completed_attempt(engine, session_id)
     factory = sessionmaker(engine)
 
@@ -150,5 +162,80 @@ def test_worker_fences_reclaimed_generation_and_projects_expired_report(workspac
         assert result.report_json["report_status"] == "FAILED"
         assert result.report_json["findings"] == []
         assert result.overall_score is None
+        assert db.scalar(select(ReportEmail)) is None
     assert request("GET", "/platform/operations", "owner_a").status_code == 403
     assert request("GET", "/platform/operations", "platform").json()["evaluation_failures_24h"] == 1
+
+
+def test_ready_report_is_emailed_even_when_student_skips_feedback(workspaces, monkeypatch):
+    request, ids, organization, _, engine = workspaces
+    session_id = uuid.UUID(seed_existing_session(engine, ids["student_a"], organization))
+    path = f"/interview-sessions/{session_id}"
+    assert request("GET", path + "/completion", "student_a").status_code == 409
+    assert request("PUT", path + "/feedback", "other_student_a", json={"rating": 5}).status_code == 404
+    assert request("PUT", path + "/feedback", "student_a", json={"rating": 5}).status_code == 409
+    queue_completed_attempt(engine, session_id)
+
+    monkeypatch.setattr(settings, "resend_api_key", None)
+    assert request("GET", path + "/completion", "student_a").json() == {
+        "report": "preparing", "email": "unavailable", "feedback_submitted": False,
+    }
+    monkeypatch.setattr(settings, "resend_api_key", "fixture-token")
+    monkeypatch.setattr(settings, "resend_from_email", "reports@example.com")
+    monkeypatch.setattr(settings, "public_app_url", "https://interviews.example.com")
+    set_resend_signing_secret(monkeypatch)
+    monkeypatch.setattr(organization_worker, "resend_ready_at", 0.0)
+    monkeypatch.setattr(organization_worker, "session_local", sessionmaker(engine))
+    monkeypatch.setattr("app.services.answer_evaluation_service.generate_structured_output",
+                        lambda **_: _evaluation("AN ISR RUNS … interrupt priority"))
+
+    messages = []
+    keys = []
+
+    def post(_url, **options):
+        messages.append(options["json"])
+        keys.append(options["headers"]["Idempotency-Key"])
+        if len(messages) == 1:
+            return httpx.Response(429, headers={"retry-after": "3"})
+        return httpx.Response(200, json={"id": "fixture-report-message"})
+
+    monkeypatch.setattr(organization_worker.httpx, "post", post)
+    assert not organization_worker.process_report_email()
+    worker = EvaluationWorker(sessionmaker(engine), evaluator=evaluate_answer)
+    assert worker.process_one()
+    assert not organization_worker.process_report_email()
+    assert worker.process_one() and not worker.process_one()
+    assert request("GET", path + "/completion", "student_a").json() == {
+        "report": "ready", "email": "pending", "feedback_submitted": False,
+    }
+    assert organization_worker.process_report_email()
+    assert not organization_worker.process_report_email()
+    with Session(engine) as db:
+        delivery = db.scalar(select(ReportEmail))
+        assert delivery.status == "queued" and delivery.attempts == 1
+        delivery.due_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.commit()
+    assert not organization_worker.process_report_email()
+    monkeypatch.setattr(organization_worker, "resend_ready_at", 0.0)
+    assert organization_worker.process_report_email() and not organization_worker.process_report_email()
+    assert len(messages) == 2 and messages[0] == messages[1]
+    assert keys[0] == keys[1]
+    assert messages[0]["to"] == "student_a@example.com"
+    assert f"https://interviews.example.com/sessions/{session_id}" in messages[0]["text"]
+    assert "Interrupt priority" not in messages[0]["text"]
+
+    webhook = resend_event(request, "email.delivered", "fixture-report-message", tags=messages[0]["tags"])
+    assert webhook.json() == {"status": "received"}
+    with Session(engine) as db:
+        assert db.scalar(select(ReportEmail)).status == "delivered"
+    assert request("GET", path + "/completion", "student_a").json()["email"] == "sent"
+
+    assert request("PUT", path + "/feedback", "student_a", json={"comments": "  "}).status_code == 422
+    assert request("PUT", path + "/feedback", "student_a", json={"rating": 6}).status_code == 422
+    feedback = {"rating": 4, "comments": "  Easy to use.  "}
+    assert request("PUT", path + "/feedback", "student_a", json=feedback).status_code == 204
+    assert request("PUT", path + "/feedback", "student_a", json=feedback).status_code == 204
+    assert request("GET", path + "/completion", "student_a").json()["feedback_submitted"]
+    with Session(engine) as db:
+        session = db.get(InterviewSession, session_id)
+        assert (session.experience_rating, session.experience_feedback) == (4, "Easy to use.")

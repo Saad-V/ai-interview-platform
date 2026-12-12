@@ -1,27 +1,44 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../../services/api';
 import { buttonClass, fieldClass, useWorkspaceContext, type Workspace } from '../../services/workspace';
 import { ActionError } from './WorkspaceLayout';
 import CampaignOutcomes from './CampaignOutcomes';
+import CampaignDialog from './CampaignDialog';
+import ProgramWizard from './ProgramWizard';
+import ProgramSelection, { type Planning } from './ProgramSelection';
+import {
+  InvitationRoster, InviteStudentsForm, type Invitation, type Student,
+} from './CampaignParticipants';
 
 type Campaign = {
   id: string; name: string; company: string; role: string; criteria: string; difficulty: string;
-  duration_minutes: number; max_attempts: number; status: 'draft' | 'active' | 'archived';
+  duration_minutes: number; max_attempts: number; status: 'draft' | 'active' | 'archived'; participant_ids?: string[];
+  upcoming_rounds?: number; completed_rounds?: number; schedule_paused?: boolean;
+  description?: { filename: string; required_skills: string[]; preferred_skills: string[] };
 };
-type Student = { id: string; name: string | null; number: string | null };
-type Invitation = {
-  id: string; student_id: string; delivery: string | null; revoked_at: string | null; expires_at: string;
-  attempts: { attempt: number; status: string; match: { score_percent: number | null } }[];
+type Dialog = 'create' | 'edit' | 'description' | 'invite' | 'participants';
+type CampaignAction = {
+  path: string; payload?: unknown; method?: 'post' | 'patch';
+  invitations?: { studentIds: string[]; days: number };
 };
+type QueuedInvitations = { queued: number; already_exists: number };
+const invitationBatchSize = 100;
+
+const secondaryButton = 'rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-surface disabled:opacity-50';
 
 export default function CampaignsPage() {
-  const { slug } = useParams();
+  const { slug, campaignId } = useParams();
   const access = useWorkspaceContext();
   const organization = access.organizations.find((entry) => entry.slug === slug && entry.role !== 'student');
   if (!organization) return <h1 className="editorial text-4xl">Organization unavailable</h1>;
-  return <Campaigns key={organization.id} organization={organization} userId={access.user_id} />;
+  return <Campaigns key={campaignId ?? organization.id} organization={organization} userId={access.user_id} campaignId={campaignId} />;
+}
+
+function Status({ status }: { status: Campaign['status'] }) {
+  return <span className={`rounded-full px-2.5 py-1 text-xs font-medium capitalize ${status === 'active'
+    ? 'bg-emerald-100 text-emerald-900' : 'border border-border text-text-secondary'}`}>{status}</span>;
 }
 
 function CampaignFields({ campaign }: { campaign?: Campaign }) {
@@ -46,117 +63,239 @@ function DescriptionFields() {
   </>;
 }
 
-function Campaigns({ organization, userId }: { organization: Workspace; userId: string }) {
+function Campaigns({ organization, userId, campaignId }: { organization: Workspace; userId: string; campaignId?: string }) {
   const client = useQueryClient();
-  const [selectedId, setSelectedId] = useState<string>();
+  const navigate = useNavigate();
+  const [dialog, setDialog] = useState<Dialog>();
+  const [planned, setPlanned] = useState<string[]>([]);
+  const [search, setSearch] = useSearchParams();
+  const [programFilter, setProgramFilter] = useState('all');
+  const section = search.get('tab') === 'outcomes' ? 'outcomes' : 'participants';
+  const [notice, setNotice] = useState('');
   const endpoint = `/organizations/${organization.id}`;
+  const directory = `/organization/${organization.slug}/campaigns`;
+  const campaignPath = `/campaigns/${campaignId}`;
   const campaignKey = ['campaigns', userId, organization.id];
+  const invitesKey = ['campaign-invites', userId, organization.id, campaignId];
+  const studentsKey = ['campaign-students', userId, organization.id];
   const canManage = organization.role !== 'viewer';
   const campaigns = useQuery({
-    queryKey: campaignKey,
+    queryKey: campaignKey, enabled: !campaignId,
     queryFn: async ({ signal }) => (await api.get<Campaign[]>(`${endpoint}/campaigns`, { signal })).data,
   });
+  const campaign = useQuery({
+    queryKey: [...campaignKey, campaignId], enabled: Boolean(campaignId),
+    queryFn: async ({ signal }) => (await api.get<Campaign>(endpoint + campaignPath, { signal })).data,
+  });
+  const invitations = useQuery({
+    queryKey: invitesKey, enabled: Boolean(campaign.data) && canManage,
+    queryFn: async ({ signal }) => (await api.get<Invitation[]>(`${endpoint}${campaignPath}/invitations`, { signal })).data,
+  });
   const students = useQuery({
-    queryKey: ['campaign-students', userId, organization.id], enabled: canManage,
+    queryKey: studentsKey, enabled: dialog === 'invite',
     queryFn: async ({ signal }) => (await api.get<Student[]>(`${endpoint}/campaign-students`, { signal })).data,
   });
-  const selected = campaigns.data?.find(({ id }) => id === selectedId);
-  const invitesKey = ['campaign-invites', userId, organization.id, selectedId];
-  const invitations = useQuery({
-    queryKey: invitesKey, enabled: Boolean(selectedId) && canManage,
-    queryFn: async ({ signal }) => (await api.get<Invitation[]>(`${endpoint}/campaigns/${selectedId}/invitations`, { signal })).data,
+  const planning = useQuery({
+    queryKey: ['program-planning', userId, endpoint], enabled: dialog === 'participants',
+    queryFn: async ({ signal }) => (await api.get<Planning>(endpoint + '/program-planning', { signal })).data,
   });
   const action = useMutation({
-    mutationFn: async ({ path, payload, method }: { path: string; payload?: unknown; method?: 'post' | 'patch' }) => {
-      await api.request({ method: method ?? 'post', url: endpoint + path, data: payload });
+    mutationFn: async ({ path, payload, method, invitations: batch }: CampaignAction) => {
+      if (!batch) return (await api.request({ method: method ?? 'post', url: endpoint + path, data: payload })).data;
+      const totals = { queued: 0, already_exists: 0 };
+      for (let start = 0; start < batch.studentIds.length; start += invitationBatchSize) {
+        const { data } = await api.post<QueuedInvitations>(endpoint + path, {
+          student_ids: batch.studentIds.slice(start, start + invitationBatchSize), days: batch.days,
+        });
+        totals.queued += data.queued;
+        totals.already_exists += data.already_exists;
+      }
+      return totals;
     },
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: campaignKey });
-      await client.invalidateQueries({ queryKey: invitesKey });
+    onSettled: async (_, error, { path, invitations: batch }) => {
+      if (path.includes('/invitations')) {
+        await Promise.all([
+          client.invalidateQueries({ queryKey: invitesKey }),
+          client.invalidateQueries({ queryKey: ['campaign-outcomes', userId, `${endpoint}${campaignPath}/outcomes`] }),
+          error && batch ? client.invalidateQueries({ queryKey: studentsKey }) : undefined,
+        ]);
+      } else if (!error) {
+        await client.invalidateQueries({ queryKey: campaignKey });
+      }
     },
   });
-  const studentLabel = (id: string) => {
-    const student = students.data?.find((row) => row.id === id);
-    return student?.name || student?.number || id;
+  const openDialog = (next: Dialog) => {
+    action.reset();
+    setNotice('');
+    setDialog(next);
   };
+  const closeDialog = () => {
+    action.reset();
+    setDialog(undefined);
+  };
+  const openCampaign = (result: Campaign) => navigate(`${directory}/${result.id}`);
 
+  const submitCampaign = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (dialog === 'edit') {
+      action.mutate({ method: 'patch', path: campaignPath, payload: {
+        ...Object.fromEntries(data),
+        duration_minutes: Number(data.get('duration_minutes')), max_attempts: Number(data.get('max_attempts')),
+      } }, { onSuccess: () => { closeDialog(); setNotice('Program saved.'); } });
+    } else {
+      action.mutate({ path: `${campaignPath}/description`, payload: data }, {
+        onSuccess: () => { closeDialog(); setNotice('Job description replaced.'); },
+      });
+    }
+  };
+  const selected = campaign.data;
+  const visiblePrograms = campaigns.data?.filter((entry) => programFilter === 'all'
+    || (entry.status === 'active' && entry.schedule_paused ? 'paused' : entry.status) === programFilter);
+  const names = new Map(invitations.data?.map(({ student }) => [student.id, student.name || student.number || student.email]));
   return <div className="space-y-6">
-    <Link className="text-link" to={`/organization/${organization.slug}`}>← {organization.name}</Link>
-    <h1 className="editorial text-4xl">Campaigns</h1>
-    <ActionError error={campaigns.error ?? students.error ?? invitations.error ?? action.error} />
-    {campaigns.isPending && <p role="status">Loading campaigns…</p>}
-    <ul className="card divide-y divide-border px-5">
-      {campaigns.data?.map((item) => <li key={item.id} className="flex items-center justify-between gap-3 py-3">
-        <button type="button" className="text-link" onClick={() => setSelectedId(item.id)}>{item.name}</button>
-        <span className="text-sm capitalize">{item.status}</span>
-      </li>)}
-      {campaigns.data?.length === 0 && <li className="py-4">No campaigns yet.</li>}
-    </ul>
-    {selected && <section className="space-y-4" key={selected.id}>
-      <div className="flex flex-wrap items-center gap-4">
-        <h2 className="text-2xl font-semibold">{selected.name}</h2>
-        {canManage && <>
-          <button className="text-link" disabled={action.isPending} onClick={() => action.mutate({
-            method: 'patch', path: `/campaigns/${selected.id}`, payload: {status: selected.status === 'active' ? 'archived' : 'active'},
-          })}>{selected.status === 'active' ? 'Archive' : 'Activate'}</button>
-          <button className="text-link" disabled={action.isPending} onClick={() => action.mutate({path: `/campaigns/${selected.id}/duplicate`})}>Duplicate</button>
-        </>}
-      </div>
-      {canManage && <CampaignOutcomes endpoint={`${endpoint}/campaigns/${selected.id}/outcomes`} userId={userId} studentLabel={studentLabel} />}
-      {canManage && <form className="card grid gap-4 p-5 sm:grid-cols-2" onSubmit={(event) => {
-        event.preventDefault();
-        const data = Object.fromEntries(new FormData(event.currentTarget));
-        action.mutate({ method: 'patch', path: `/campaigns/${selected.id}`, payload: {
-          ...data, duration_minutes: Number(data.duration_minutes), max_attempts: Number(data.max_attempts),
-        } });
-      }}>
-        <CampaignFields campaign={selected} />
-        <div><button className={buttonClass} disabled={action.isPending}>Save campaign</button></div>
-      </form>}
-      {canManage && <form className="card grid gap-4 p-5 sm:grid-cols-2" onSubmit={(event) => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        action.mutate({path: `/campaigns/${selected.id}/description`, payload: new FormData(form)}, {onSuccess: () => form.reset()});
-      }}>
-        <h3 className="text-lg font-semibold sm:col-span-2">Replace job description</h3>
-        <DescriptionFields /><div><button className={buttonClass} disabled={action.isPending}>Save revision</button></div>
-      </form>}
-      {canManage && selected.status === 'active' && <form className="card space-y-3 p-5" onSubmit={(event) => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        action.mutate({path: `/campaigns/${selected.id}/invitations`, payload: {
-          student_ids: data.getAll('student'), days: Number(data.get('days')),
-        }});
-      }}>
-        <h3 className="text-lg font-semibold">Invite students</h3>
-        <label className="block">Participants<select className={fieldClass} name="student" multiple required size={5}>
-          {students.data?.map((row) => <option key={row.id} value={row.id}>{studentLabel(row.id)}</option>)}
-        </select></label>
-        <label className="block max-w-xs">Invitation validity in days<input className={fieldClass} name="days" type="number" min={1} max={60} defaultValue={7} required /></label>
-        <button className={buttonClass} disabled={action.isPending}>Queue invitations</button>
-      </form>}
-      {canManage && <ul className="card divide-y divide-border p-5">
-        {invitations.data?.length === 0 && <li>No invitations yet.</li>}
-        {invitations.data?.map((item) => <li key={item.id} className="space-y-2 py-3">
-          <p className="break-all">{studentLabel(item.student_id)} · {item.revoked_at ? 'revoked' : item.delivery || 'pending'} · Expires {new Date(item.expires_at).toLocaleDateString()}</p>
-          <p className="text-sm">{item.attempts.map((attempt) => `#${attempt.attempt} ${attempt.status}${attempt.match.score_percent == null ? '' : ` · resume match ${attempt.match.score_percent}%`}`).join(' / ') || 'No attempts'}</p>
-          <div className="flex gap-4">
-            {(['reminder', 'resend', 'revoke'] as const).map((operation) => <button
-              className="text-link capitalize" type="button" key={operation} disabled={action.isPending || (operation === 'revoke' && !!item.revoked_at)}
-              onClick={() => action.mutate({path: `/campaigns/${selected.id}/invitations/${item.id}`, payload: {operation}})}
-            >{operation}</button>)}
-          </div>
+    <Link className="text-link text-sm" to={campaignId ? directory : `/organization/${organization.slug}`}>
+      ← {campaignId ? 'All programs' : organization.name}
+    </Link>
+    {!dialog && <ActionError error={action.error} />}
+    {notice && <p role="status" className="rounded-lg border border-border px-4 py-3">{notice}</p>}
+    {!campaignId ? <>
+      <header className="flex flex-wrap items-center justify-between gap-4">
+      <h1 className="editorial text-4xl">Interview programs</h1>
+        {canManage && <button type="button" className={buttonClass} onClick={() => openDialog('create')}>New program</button>}
+      </header>
+      <ActionError error={campaigns.error} />
+      {campaigns.isPending && <p role="status">Loading programs…</p>}
+      {campaigns.data?.length === 0 && <p className="card p-5">No programs yet.</p>}
+      {!!campaigns.data?.length && <label className="block max-w-56 text-sm">Program status
+        <select className={fieldClass} value={programFilter} onChange={(event) => setProgramFilter(event.target.value)}>
+          {['All', 'Active', 'Draft', 'Paused', 'Archived'].map((status) => <option key={status} value={status.toLowerCase()}>{status}</option>)}
+        </select>
+      </label>}
+      {visiblePrograms?.length === 0 && Boolean(campaigns.data?.length) && <p className="card p-5">No programs match this status.</p>}
+      {!!visiblePrograms?.length && <ul className="card divide-y divide-border overflow-hidden">
+        {visiblePrograms.map((item) => <li key={item.id}>
+          <Link to={`${directory}/${item.id}`} className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-background focus-visible:-outline-offset-2">
+            <div className="min-w-0">
+              <p className="break-words font-semibold">{item.name}</p>
+              <p className="break-words text-sm text-text-secondary">{[item.role, item.company].filter(Boolean).join(' · ')}</p>
+              <p className="text-sm text-text-secondary">{item.upcoming_rounds ?? 0} upcoming · {item.completed_rounds ?? 0} closed rounds</p>
+            </div>
+            <span className="flex shrink-0 items-center gap-3">
+              {item.status === 'active' && item.schedule_paused ? <span className="text-sm">Paused</span> : <Status status={item.status} />}
+              <span aria-hidden="true">→</span></span>
+          </Link>
         </li>)}
       </ul>}
-    </section>}
-    {canManage && <form className="card grid gap-4 p-5 sm:grid-cols-2" onSubmit={(event) => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      action.mutate({path: '/campaigns', payload: new FormData(form)}, {onSuccess: () => form.reset()});
-    }}>
-      <h2 className="text-xl font-semibold sm:col-span-2">Create campaign</h2>
-      <CampaignFields /><DescriptionFields />
-      <div><button className={buttonClass} disabled={action.isPending}>Create draft</button></div>
-    </form>}
+    </> : <>
+      <ActionError error={campaign.error} />
+      {campaign.isPending && <p role="status">Loading program…</p>}
+      {selected && <>
+        <header className="space-y-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="editorial break-words text-4xl">{selected.name}</h1><Status status={selected.status} />
+            </div>
+            <p className="mt-1 break-words text-text-secondary">{[selected.role, selected.company].filter(Boolean).join(' · ')}</p>
+            <p className="text-sm text-text-secondary">{selected.duration_minutes} min · {selected.difficulty.toLowerCase()} difficulty · Voice interview · {selected.max_attempts} attempt(s)</p>
+            {selected.description && <div className="mt-2 text-sm text-text-secondary">
+              <p className="break-words">Job description · {selected.description.filename}</p>
+              {!!selected.description.required_skills.length && <p>Required skills · {selected.description.required_skills.join(', ')}</p>}
+            </div>}
+          </div>
+          {canManage && <div className="flex flex-wrap gap-2">
+            <button className={secondaryButton} disabled={action.isPending} onClick={() => openDialog('edit')}>Edit program</button>
+            <button className={secondaryButton} disabled={action.isPending} onClick={() => openDialog('description')}>Replace job description</button>
+            <button className={secondaryButton} disabled={action.isPending} onClick={() => action.mutate({
+              path: `${campaignPath}/duplicate`,
+            }, { onSuccess: openCampaign })}>Duplicate</button>
+            <button className={secondaryButton} disabled={action.isPending} onClick={() => action.mutate({
+              method: 'patch', path: campaignPath, payload: { status: selected.status === 'active' ? 'archived' : 'active' },
+            })}>{selected.status === 'active' ? 'Archive' : 'Activate'}</button>
+          </div>}
+        </header>
+        {canManage && <>
+          <nav className="flex gap-5 border-b border-border" aria-label="Program sections">
+            {(['participants', 'outcomes'] as const).map((item) => <button key={item} type="button"
+              aria-pressed={section === item}
+              className={`border-b-2 px-1 pb-2 text-sm font-semibold capitalize ${section === item ? 'border-text-primary' : 'border-transparent text-text-secondary'}`}
+              onClick={() => setSearch(item === 'outcomes' ? { tab: item } : {}, { replace: true })}>{item === 'participants' ? 'Participants' : 'Outcomes'}</button>)}
+            <Link className="border-b-2 border-transparent px-1 pb-2 text-sm font-semibold text-text-secondary"
+              to={`${directory}/${selected.id}/rounds`}>Scheduled rounds</Link>
+          </nav>
+          {section === 'participants' ? <section className="space-y-4" aria-labelledby="participants-title">
+            <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
+              <p><strong>{selected.participant_ids?.length ?? 0}</strong> planned participants</p>
+              <button className={secondaryButton} type="button" onClick={() => {
+                setPlanned(selected.participant_ids ?? []); openDialog('participants');
+              }}>Edit planned participants</button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 id="participants-title" className="text-xl font-semibold">Participants</h2>
+                <p className="text-sm text-text-secondary">{invitations.data
+                  ? `${invitations.data.length} invited directly` : 'Direct invitations'}</p>
+              </div>
+              {selected.status === 'active' && <button type="button" className={buttonClass}
+                disabled={!invitations.data || action.isPending} onClick={() => openDialog('invite')}>Invite students now</button>}
+            </div>
+            {selected.status !== 'active' && <p className="text-sm text-text-secondary">Activate this program to invite students.</p>}
+            <ActionError error={invitations.error} />
+            {invitations.isPending && <p role="status">Loading participants…</p>}
+            {invitations.data && <InvitationRoster invitations={invitations.data} active={selected.status === 'active'}
+              busy={action.isPending} onAction={(id, operation) => {
+                setNotice('');
+                action.mutate({ path: `${campaignPath}/invitations/${id}`, payload: { operation } }, {
+                  onSuccess: () => setNotice(operation === 'revoke' ? 'Invitation revoked.' : operation === 'reminder' ? 'Reminder queued.' : 'Invitation queued again.'),
+                });
+              }} />}
+          </section> : <>
+            <ActionError error={invitations.error} />
+            <CampaignOutcomes key={search.get('attempt') ?? 'all'} endpoint={`${endpoint}${campaignPath}/outcomes`} userId={userId} focusedAttempt={search.get('attempt') ?? undefined}
+              clearFocus={() => setSearch({ tab: 'outcomes' }, { replace: true })}
+              studentLabel={(id) => names.get(id) ?? 'Student'} />
+          </>}
+        </>}
+      </>}
+    </>}
+    {dialog && canManage && <CampaignDialog
+      title={dialog === 'create' ? 'Create interview program' : dialog === 'edit' ? 'Edit program' : dialog === 'description'
+        ? 'Replace job description' : dialog === 'participants' ? 'Plan participants' : 'Invite students'}
+      busy={action.isPending} onClose={closeDialog}>
+      <ActionError error={action.error ?? (dialog === 'invite' ? students.error : null)} />
+      {dialog === 'create' ? <ProgramWizard endpoint={endpoint} userId={userId} busy={action.isPending}
+        onSave={(payload) => action.mutate({ path: '/campaigns', payload }, { onSuccess: openCampaign })} />
+        : dialog === 'participants' ? <>
+          <ActionError error={planning.error} />
+          {planning.isPending && <p role="status">Loading roster…</p>}
+          {planning.data && <div className="space-y-4">
+            <ProgramSelection students={planning.data.students} cohorts={planning.data.cohorts} selected={planned} onChange={setPlanned} />
+            <button className={buttonClass} disabled={action.isPending} onClick={() => action.mutate({
+              path: campaignPath, method: 'patch', payload: { participant_ids: planned },
+            }, { onSuccess: () => { closeDialog(); setNotice('Planned participants saved.'); } })}>Save participants</button>
+          </div>}
+        </> : dialog === 'invite' ? <>
+        <p className="mb-4 break-words text-sm text-text-secondary">{selected?.name}</p>
+        {students.isPending && <p role="status">Loading eligible students…</p>}
+        {students.data && <InviteStudentsForm students={students.data} invitations={invitations.data ?? []}
+          busy={action.isPending} onSubmit={(studentIds, days) => {
+            action.mutate({ path: `${campaignPath}/invitations`, invitations: { studentIds, days } }, {
+              onSuccess: ({ queued, already_exists }: QueuedInvitations) => {
+                closeDialog();
+                setNotice(`${queued} invitation${queued === 1 ? '' : 's'} queued.${already_exists ? ` ${already_exists} already invited.` : ''}`);
+              },
+            });
+          }} />}
+      </> : <form className="grid gap-4 sm:grid-cols-2" onSubmit={submitCampaign}>
+        {dialog !== 'description' && <CampaignFields campaign={dialog === 'edit' ? selected : undefined} />}
+        {dialog !== 'edit' && <fieldset className="grid gap-4 rounded-lg border border-border p-4 sm:col-span-2 sm:grid-cols-2">
+          <legend className="px-1 font-medium">Job description and skills</legend>
+          <DescriptionFields />
+        </fieldset>}
+        <div className="sm:col-span-2"><button className={buttonClass} disabled={action.isPending}>
+          {dialog === 'edit' ? 'Save program' : 'Save revision'}
+        </button></div>
+      </form>}
+    </CampaignDialog>}
   </div>;
 }

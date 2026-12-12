@@ -62,6 +62,10 @@ def record_provider_usage(model: str, body: dict, outcome: str):
         reasoning = completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None
         if type(reasoning) is int and 0 <= reasoning <= output:
             quantities["reasoning_tokens"] = reasoning
+    for unit in ("embedding_tokens", "document_pages"):
+        count = usage.get(unit)
+        if type(count) is int and count >= 0:
+            quantities[unit] = count
     request_id = body.get("id") if isinstance(body.get("id"), str) else None
     record_metered_usage(model, quantities, outcome, request_id)
 

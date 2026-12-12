@@ -1,0 +1,101 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}"
+  },
+  "presentation": {
+    "panel": "dedicated"
+  },
+  "tasks": [
+    {
+      "label": "Start servers",
+      "dependsOn": ["Start Mailpit", "Start API", "Start frontend", "Start evaluation worker", "Start organization worker"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Mailpit",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "args": ["${workspaceFolder}/.vscode/start-mailpit.py"],
+      "detail": "Capture development email at http://127.0.0.1:8025.",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Check database schema",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "args": ["-m", "alembic", "current", "--check-heads"],
+      "detail": "Verify the configured database is current. Use Upgrade database schema if migrations are pending.",
+      "problemMatcher": []
+    },
+    {
+      "label": "Upgrade database schema",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "args": ["-m", "alembic", "upgrade", "head"],
+      "detail": "Apply pending migrations to the database configured for this workspace.",
+      "problemMatcher": []
+    },
+    {
+      "label": "Start API",
+      "type": "process",
+      "dependsOn": "Check database schema",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "args": ["-u", "-m", "uvicorn", "app.main:app", "--reload", "--host", "127.0.0.1", "--port", "8000"],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start frontend",
+      "type": "shell",
+      "command": "npm",
+      "windows": {
+        "command": "npm.cmd"
+      },
+      "args": ["run", "dev", "--", "--port", "5173", "--strictPort"],
+      "options": {
+        "cwd": "${workspaceFolder}/frontend"
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start evaluation worker",
+      "type": "process",
+      "dependsOn": "Check database schema",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "args": ["-u", "-m", "app.workers.run"],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start organization worker",
+      "type": "process",
+      "dependsOn": "Check database schema",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "args": ["-u", "-m", "app.workers.organization_worker"],
+      "isBackground": true,
+      "problemMatcher": []
+    }
+  ]
+}

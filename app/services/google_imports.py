@@ -66,6 +66,67 @@ class GoogleImportGateway:
     def close(self):
         self.client.close()
 
+    def sources(self, page):
+        result = checked(self.client.get("https://www.googleapis.com/drive/v3/files", params={
+            "q": "trashed = false and (mimeType = 'application/vnd.google-apps.form' or mimeType = 'application/vnd.google-apps.spreadsheet')",
+            "fields": "nextPageToken,files(id,name,mimeType)", "pageSize": 100, "orderBy": "modifiedTime desc",
+            "includeItemsFromAllDrives": "true", "supportsAllDrives": "true", **({"pageToken": page} if page else {}),
+        })).json()
+        return {"items": [{"id": item["id"], "name": item["name"],
+                           "source": "forms" if item["mimeType"].endswith(".form") else "sheets"}
+                          for item in result.get("files", [])], "next": result.get("nextPageToken")}
+
+    def roster_source(self, source, identifier, tab):
+        from app.services.roster_imports import MAX_ROWS, table_source
+
+        if source == "sheets":
+            root = f"https://sheets.googleapis.com/v4/spreadsheets/{identifier}"
+            metadata = checked(self.client.get(root, params={"fields": "sheets(properties(title,gridProperties) )"})).json()
+            worksheets = {sheet["properties"]["title"]: sheet["properties"].get("gridProperties", {})
+                          for sheet in metadata.get("sheets", [])}
+            tabs = list(worksheets)
+            if not tabs or (tab is not None and tab not in tabs):
+                raise HTTPException(422, "Choose a valid worksheet.")
+            tab = tab or tabs[0]
+            selected = tab.replace("'", "''")
+            columns = min(100, worksheets[tab].get("columnCount", 100))
+            last_column = (chr(64 + (columns - 1) // 26) if columns > 26 else "") + chr(65 + (columns - 1) % 26)
+            row_limit = min(MAX_ROWS + 2, worksheets[tab].get("rowCount", MAX_ROWS + 2))
+            cell_range = quote(f"'{selected}'!A1:{last_column}{row_limit}", safe="")
+            values = checked(self.client.get(f"{root}/values/{cell_range}")).json()
+            return {**table_source(values.get("values", []), source), "tabs": tabs, "tab": tab}
+        root = f"https://forms.googleapis.com/v1/forms/{identifier}"
+        form = checked(self.client.get(root)).json()
+        fields = [{"id": "respondentEmail", "label": "Respondent email"}]
+        for item in form.get("items", []):
+            question = item.get("questionItem", {}).get("question", {})
+            if question.get("questionId"):
+                fields.append({"id": question["questionId"], "label": item.get("title", "Untitled question")})
+        rows, cursor = [], None
+        visited = set()
+        while True:
+            page = checked(self.client.get(root + "/responses", params={
+                "pageSize": 100, **({"pageToken": cursor} if cursor else {}),
+            })).json()
+            for entry in page.get("responses", []):
+                row = {"respondentEmail": entry.get("respondentEmail", "")}
+                for key, answer in entry.get("answers", {}).items():
+                    uploads = answer.get("fileUploadAnswers", {}).get("answers", [])
+                    answers = answer.get("textAnswers", {}).get("answers", [])
+                    row[key] = ",".join(upload["fileId"] for upload in uploads) if uploads else (
+                        str(answers[0].get("value", ""))[:2000] if answers else ""
+                    )
+                rows.append(row)
+            cursor = page.get("nextPageToken")
+            if len(rows) > MAX_ROWS or (len(rows) >= MAX_ROWS and cursor):
+                raise HTTPException(422, "Import up to 1,000 responses at a time. For larger forms, split the linked Sheet into batches.")
+            if not cursor:
+                break
+            if cursor in visited or len(visited) >= 11:
+                raise HTTPException(502, "Google did not finish listing form responses.")
+            visited.add(cursor)
+        return {"source": source, "fields": fields, "rows": rows, "linked_sheet": form.get("linkedSheetId")}
+
     def fetch(self, job):
         if job.source_type == "forms":
             return self.forms(job.source_id, job.mapping, job.cursor)

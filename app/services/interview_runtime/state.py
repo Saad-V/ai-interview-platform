@@ -32,6 +32,7 @@ def create_initial_runtime_state(question_bank: list[dict[str, Any]]) -> dict[st
         "clarification_count": 0,
         "consecutive_followups": 0,
         "follow_up_count": 0,
+        "asked_followups": [],
         "total_main_questions": len(question_bank),
     }
 
@@ -51,7 +52,7 @@ def question_response(state: dict[str, Any], *, action: str, duration_minutes: i
         question_id=current["question_id"],
         runtime_version=state["version"],
         deadline_at=started_at(state) + timedelta(minutes=duration_minutes) if duration_minutes is not None else None,
-        managed_speech=settings.sarvam_speech_enabled,
+        managed_speech=bool(settings.sarvam_speech_enabled and settings.sarvam_api_key),
     )
 
 

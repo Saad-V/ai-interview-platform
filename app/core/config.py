@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     sarvam_report_model: str | None = None
     sarvam_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     sarvam_live_stream: bool = True
-    sarvam_speech_enabled: bool = False
+    sarvam_speech_enabled: bool = True
     sarvam_tts_model: Literal["bulbul:v4-flash", "bulbul:v3"] = "bulbul:v4-flash"
     sarvam_tts_speaker: str | None = None
     sarvam_speech_segment_seconds: int = Field(default=90, ge=15, le=180)
@@ -40,11 +40,17 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     google_client_secret: str | None = None
     google_redirect_uri: str | None = None
-    postmark_server_token: str | None = None
-    postmark_from_email: str | None = None
-    postmark_webhook_secret: str | None = None
-    postmark_invitation_subject: str = "Interview invitation"
-    postmark_reminder_subject: str = "Interview reminder"
+    email_backend: Literal["resend", "mailpit"] = "resend"
+    mailpit_smtp_port: int = Field(default=1025, ge=1, le=65535)
+    resend_api_key: str | None = None
+    resend_from_email: str | None = None
+    resend_webhook_secret: str | None = None
+
+    email_invitation_subject: str = "Interview invitation"
+    email_reminder_subject: str = "Interview reminder"
+    billing_statement_email_enabled: bool = False
+    operations_metrics_token: str | None = None
+    operational_metadata_retention_days: int = Field(default=90, ge=30, le=3650)
     razorpay_key_id: str | None = None
     razorpay_key_secret: str | None = None
     razorpay_webhook_secret: str | None = None
@@ -60,6 +66,10 @@ class Settings(BaseSettings):
     evaluation_worker_poll_seconds: float = Field(default=1.0, gt=0, le=30)
     evaluation_job_lease_seconds: int = Field(default=300, gt=0, le=3600)
     evaluation_job_max_attempts: int = Field(default=3, ge=1, le=10)
+
+    @property
+    def email_from_address(self) -> str | None:
+        return "interviews@aiin.test" if self.email_backend == "mailpit" else self.resend_from_email
 
     @property
     def parsed_cors_allowed_origins(self) -> list[str]:

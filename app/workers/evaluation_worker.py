@@ -19,6 +19,7 @@ from app.core.enums import InterviewStatus
 from app.db.session import session_local
 from app.models.conversation_turn import ConversationTurn
 from app.models.evaluation_job import EvaluationJob
+from app.models.integrations import ReportEmail
 from app.models.interview_blueprint import InterviewBlueprint
 from app.models.interview_session import InterviewSession
 from app.models.report import Report
@@ -76,6 +77,10 @@ def report_projection(db: Session, job: EvaluationJob, *, terminal_failure: bool
     ))
     report.report_json = build_evidence_report(turns, failed_jobs=failed, terminal_failure=terminal_failure)
     report.overall_score = report.report_json.get("overall_score")
+    if report.report_json.get("report_status") in {"COMPLETED", "PARTIAL"} and db.scalar(
+        select(InterviewSession.user_id).where(InterviewSession.id == report.interview_session_id),
+    ):
+        db.add(ReportEmail(report_id=report.id, due_at=datetime.now(timezone.utc)))
 
 
 def project_terminal_failure(db: Session, job: EvaluationJob) -> None:

@@ -93,8 +93,7 @@ export interface AnswerSubmissionRequest {
   voice_metrics?: VoiceMetrics;
 }
 
-export interface InterviewReport {
-  findings?: {
+export interface ReportFinding {
     turn_id: string;
     turn_number: number;
     question: string;
@@ -105,7 +104,13 @@ export interface InterviewReport {
     maximum_score: number;
     spans: { start: number; end: number; quote: string }[];
     practice: string;
-  }[];
+    observation?: string | null;
+    why_it_matters?: string | null;
+}
+
+export interface InterviewReport {
+  findings?: ReportFinding[];
+  question_feedback?: { turn_number: number; question: string; judgments: ReportFinding[] }[];
   evidence_coverage?: { verified: number; total: number } | null;
   overall_score: number | null;
   technical_score: number | null;

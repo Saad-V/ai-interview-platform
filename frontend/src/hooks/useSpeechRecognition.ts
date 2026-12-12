@@ -23,17 +23,40 @@ type VoiceWindow = Window & {
 export function useSpeechRecognition() {
   const active = useRef<BrowserRecognition | null>(null);
 
-  const stopListening = useCallback((abort = false) => {
+  const cancelListening = useCallback(() => {
     const recognition = active.current;
     if (recognition) {
       active.current = null;
       recognition.onresult = null;
       recognition.onerror = null;
       recognition.onend = null;
-      if (abort) recognition.abort();
-      else recognition.stop();
+      recognition.abort();
     }
   }, []);
+
+  const finishListening = useCallback(async () => {
+    const recognition = active.current;
+    if (!recognition) return false;
+    await new Promise<void>((resolve) => {
+      const onEnd = recognition.onend;
+      const complete = () => {
+        window.clearTimeout(timeout);
+        onEnd?.();
+        resolve();
+      };
+      const timeout = window.setTimeout(() => {
+        if (active.current === recognition) cancelListening();
+        resolve();
+      }, 2000);
+      recognition.onend = complete;
+      try {
+        recognition.stop();
+      } catch {
+        complete();
+      }
+    });
+    return true;
+  }, [cancelListening]);
 
   const startListening = useCallback((
     language: string,
@@ -43,8 +66,8 @@ export function useSpeechRecognition() {
   ) => {
     const voiceWindow = window as VoiceWindow;
     const Recognition = voiceWindow.SpeechRecognition ?? voiceWindow.webkitSpeechRecognition;
-    if (!Recognition) throw new Error("Browser speech recognition is unavailable. You can type your answer.");
-    stopListening(true);
+    if (!Recognition) throw new Error("Browser speech recognition is unavailable.");
+    cancelListening();
     const recognition = new Recognition();
     recognition.lang = language;
     recognition.continuous = true;
@@ -60,8 +83,8 @@ export function useSpeechRecognition() {
     recognition.onerror = ({ error }) => {
       if (error === "aborted") return;
       onError(error === "not-allowed"
-        ? "Microphone permission was denied. You can type your answer."
-        : "Browser transcription stopped. You can reconnect or type your answer.");
+        ? "Allow microphone access in your browser, then try recording again."
+        : "Browser transcription stopped. Select Start microphone to try again.");
     };
     recognition.onend = () => {
       if (active.current === recognition) {
@@ -73,11 +96,11 @@ export function useSpeechRecognition() {
     try {
       recognition.start();
     } catch (error) {
-      stopListening(true);
+      cancelListening();
       throw error;
     }
-  }, [stopListening]);
+  }, [cancelListening]);
 
-  useEffect(() => () => stopListening(true), [stopListening]);
-  return { startListening, stopListening };
+  useEffect(() => cancelListening, [cancelListening]);
+  return { startListening, cancelListening, finishListening };
 }

@@ -4,11 +4,14 @@ import { RotateCcw } from 'lucide-react';
 import { useInterview, useInterviewDispatch } from '../hooks/useInterview';
 import ReportEvidence from '../components/ReportEvidence';
 import { interviewService } from '../services/interviewService';
+import { useWorkspaceAccess } from '../services/workspace';
 
 export default function ReportPage() {
   const navigate = useNavigate();
   const { report, sessionId } = useInterview();
   const dispatch = useInterviewDispatch();
+  const { data: access } = useWorkspaceAccess();
+  const canStart = access?.can_start_personal_interview;
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshCycle, setRefreshCycle] = useState(0);
   const reportPending = ['PENDING', 'PROCESSING'].includes(report?.report_status ?? 'COMPLETED');
@@ -50,7 +53,7 @@ export default function ReportPage() {
 
   const handleNewInterview = () => {
     dispatch({ type: 'RESET' });
-    navigate('/setup');
+    navigate(canStart ? '/setup' : '/sessions');
   };
 
   if (!report) {
@@ -59,7 +62,7 @@ export default function ReportPage() {
         <section className="text-center">
           <p className="text-text-secondary">No report is available yet.</p>
           <button className="primary-action mt-5" onClick={handleNewInterview} type="button">
-            Start an interview
+            {canStart ? 'Start an interview' : 'Open interview history'}
           </button>
         </section>
       </main>
@@ -193,7 +196,7 @@ export default function ReportPage() {
       <div className="border-t border-border pt-7">
         <button className="primary-action" onClick={handleNewInterview} type="button">
           <RotateCcw size={16} />
-          Start a new interview
+          {canStart ? 'Start a new interview' : 'Back to interview history'}
         </button>
       </div>
     </main>

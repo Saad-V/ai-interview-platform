@@ -3,7 +3,7 @@ import api from '../../services/api';
 import { buttonClass, downloadDocument, fieldClass } from '../../services/workspace';
 import { ActionError } from './WorkspaceLayout';
 
-export type ResumeVersion = { id: string; filename: string; preferred: boolean; parsing_status: string; source: string };
+export type ResumeVersion = { id: string; filename: string; preferred: boolean; parsing_status: string; source: string; usable: boolean };
 
 export default function ResumeVersions({ organizationId, userId }: { organizationId: string; userId: string }) {
   const client = useQueryClient();

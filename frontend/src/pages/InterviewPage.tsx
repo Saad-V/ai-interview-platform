@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
-import { useInterview, useInterviewDispatch } from '../hooks/useInterview';
+import { useInterview } from '../hooks/useInterview';
 import { useInterviewVoice, type VoiceMode } from '../hooks/useInterviewVoice';
 import { interviewService } from '../services/interviewService';
 import { errorMessage } from '../services/workspace';
@@ -14,7 +14,7 @@ import SubmitButton from '../components/interview/SubmitButton';
 type Draft = {
   version: number;
   text: string;
-  mode: VoiceMode;
+  mode?: VoiceMode;
   requestId?: string;
 };
 
@@ -33,11 +33,12 @@ export default function InterviewPage() {
 function readDraft(key: string, version: number): Draft {
   try {
     const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Draft | null;
-    if (saved && saved.version === version && typeof saved.text === 'string') return saved;
+    if (saved && saved.version === version && typeof saved.text === 'string'
+      && (saved.mode === 'browser' || saved.mode === 'sarvam')) return saved;
   } catch {
     // An invalid or unavailable session-storage record has no effect on the interview.
   }
-  return { version, text: '', mode: 'typed' };
+  return { version, text: '' };
 }
 
 function storeDraft(key: string, value: Draft | null) {
@@ -51,17 +52,19 @@ function storeDraft(key: string, value: Draft | null) {
 
 function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: string }) {
   const navigate = useNavigate();
-  const dispatch = useInterviewDispatch();
   const key = `aiin.interview-draft.${userId}.${sessionId}`;
+  const completionPath = `/interview/${sessionId}/complete`;
   const [question, setQuestion] = useState<QuestionResponse | null>(null);
   const [answer, setAnswer] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [seconds, setSeconds] = useState<number | null>(null);
   const pending = useRef(false);
   const deadlineHandled = useRef(false);
-  const draft = useRef<Draft>({ version: -1, text: '', mode: 'typed' });
+  const draft = useRef<Draft>({ version: -1, text: '' });
+  const started = useRef(false);
+  const mounted = useRef(false);
 
   const updateAnswer = useCallback((text: string, mode: VoiceMode) => {
     const clipped = text.slice(0, 8000);
@@ -73,7 +76,7 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
   }, [key]);
 
   const voice = useInterviewVoice(sessionId, updateAnswer);
-  const { cancelMic, finishMic, stopVoice } = voice;
+  const { cancelMic, finishMic, play, stopVoice, unlockAudio } = voice;
   const applyQuestion = useCallback((next: QuestionResponse) => {
     draft.current = readDraft(key, next.runtime_version);
     storeDraft(key, draft.current.text ? draft.current : null);
@@ -84,19 +87,25 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
   const reconnect = useCallback(async () => {
     if (pending.current) return;
     pending.current = true;
+    started.current = true;
     stopVoice();
     cancelMic();
+    setQuestion(null);
     setLoading(true);
     setError('');
     try {
-      applyQuestion(await interviewService.beginInterview(sessionId));
+      const next = await interviewService.beginInterview(sessionId);
+      if (!mounted.current) return;
+      applyQuestion(next);
       deadlineHandled.current = false;
+      play(next);
     } catch (failure) {
+      if (!mounted.current) return;
       try {
         const detail = await interviewService.getSessionDetail(sessionId);
         if (detail.status === InterviewStatus.COMPLETED || detail.status === InterviewStatus.FAILED) {
           storeDraft(key, null);
-          navigate(`/sessions/${sessionId}`, { replace: true });
+          navigate(detail.completed_at ? completionPath : `/sessions/${sessionId}`, { replace: true });
           return;
         }
         if (detail.status === InterviewStatus.CREATED || detail.status === InterviewStatus.PARSING) {
@@ -111,14 +120,22 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
       pending.current = false;
       setLoading(false);
     }
-  }, [applyQuestion, cancelMic, key, navigate, sessionId, stopVoice]);
+  }, [applyQuestion, cancelMic, completionPath, key, navigate, play, sessionId, stopVoice]);
 
   useEffect(() => {
-    void reconnect();
-    const onOnline = () => void reconnect();
+    mounted.current = true;
+    const onOnline = () => { if (started.current) void reconnect(); };
     window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('online', onOnline);
+    };
   }, [reconnect]);
+
+  function connectWithAudio() {
+    unlockAudio();
+    void reconnect();
+  }
 
   const finish = useCallback(async () => {
     if (pending.current) return;
@@ -130,14 +147,14 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
       await finishMic();
       await interviewService.finish(sessionId);
       storeDraft(key, null);
-      navigate(`/sessions/${sessionId}`, { replace: true });
+      navigate(completionPath, { replace: true });
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
       pending.current = false;
       setBusy(false);
     }
-  }, [finishMic, key, navigate, sessionId, stopVoice]);
+  }, [completionPath, finishMic, key, navigate, sessionId, stopVoice]);
 
   const deadline = question?.deadline_at;
   useEffect(() => {
@@ -156,7 +173,7 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
   }, [deadline, finish]);
 
   async function submit() {
-    if (!question || pending.current || !draft.current.text.trim()) return;
+    if (!question || pending.current || !draft.current.text.trim() || !draft.current.mode) return;
     pending.current = true;
     setBusy(true);
     setError('');
@@ -164,6 +181,7 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
     try {
       await voice.finishMic();
       const current = draft.current;
+      if (!current.mode) return;
       current.requestId ??= crypto.randomUUID();
       storeDraft(key, current);
       const submittedAt = performance.now();
@@ -175,19 +193,14 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
         submission_id: current.requestId,
         voice_metrics: voice.metrics.current,
       });
+      if (!mounted.current) return;
       storeDraft(key, null);
       voice.metrics.current = {};
       if (response.interview_completed) {
-        if (response.report) {
-          dispatch({ type: 'SET_SESSION', payload: { sessionId, status: InterviewStatus.COMPLETED } });
-          dispatch({ type: 'SET_REPORT', payload: response.report });
-          navigate('/report', { replace: true });
-        } else {
-          navigate(`/sessions/${sessionId}`, { replace: true });
-        }
+        navigate(completionPath, { replace: true });
       } else if (response.current_question) {
         applyQuestion(response.current_question);
-        if (voice.autoPlay) voice.play(response.current_question, submittedAt);
+        play(response.current_question, submittedAt);
       }
     } catch (failure) {
       setError(errorMessage(failure));
@@ -199,9 +212,12 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
 
   if (loading || !question) return (
     <main className="mx-auto min-h-screen max-w-3xl px-5 pb-16 pt-28 sm:px-8">
-      <h1 className="editorial text-4xl">{loading ? 'Connecting to interview…' : 'Interview unavailable'}</h1>
+      <h1 className="editorial text-4xl">{loading ? 'Connecting to interview…' : 'Voice interview'}</h1>
+      {!loading && !error && <p className="mt-4 text-text-secondary">Turn on your sound. The interviewer will read each question aloud, and you’ll answer using your microphone.</p>}
       {error && <p className="mt-4" role="alert">{error}</p>}
-      {!loading && <button className="primary-action mt-5" onClick={() => void reconnect()}>Reconnect</button>}
+      {!loading && <button className="primary-action mt-5" onClick={connectWithAudio}>
+        {error ? 'Reconnect' : 'Start voice interview'}
+      </button>}
     </main>
   );
 
@@ -224,47 +240,46 @@ function InterviewRoom({ sessionId, userId }: { sessionId: string; userId: strin
           </div>
         </div>
 
-        {question.interviewer_message && <p className="mt-5 text-sm text-text-secondary">{question.interviewer_message}</p>}
-        <h1 className="editorial mt-4 text-4xl leading-tight sm:text-5xl">{question.question}</h1>
+        <h1 className="editorial mt-4 text-4xl leading-tight sm:text-5xl">Voice interview</h1>
         <div className="mt-6 flex flex-wrap items-end gap-4">
-          <label className="text-sm">Answer mode<select className="form-control mt-1" value={voice.mode} onChange={(event) => voice.selectMode(event.target.value as VoiceMode)} disabled={busy}>
-            <option value="browser">Browser voice</option>
-            {question.managed_speech && <option value="sarvam">Sarvam voice</option>}
-            <option value="typed">Typed</option>
-          </select></label>
-          {voice.mode !== 'typed' && <label className="text-sm">Speech language<select className="form-control mt-1" value={voice.language} disabled={busy || voice.recording || voice.speaking} onChange={(event) => voice.setLanguage(event.target.value as VoiceLanguage)}>
-            <option value="auto">{voice.mode === 'sarvam' ? 'Auto-detect' : 'English (default)'}</option>
+          <label className="text-sm">Speech language<select className="form-control mt-1" value={voice.language} disabled={busy || voice.recording || voice.connecting || voice.finishing || voice.speaking} onChange={(event) => voice.setLanguage(event.target.value as VoiceLanguage)}>
+            <option value="auto">{question.managed_speech ? 'Auto-detect' : 'English (default)'}</option>
             <option value="en-IN">English (India)</option>
-            <option value="hi-IN">Hindi</option>
-          </select></label>}
+            <option value="hi-IN">{question.managed_speech ? 'Hindi / English (mixed)' : 'Hindi'}</option>
+          </select></label>
         </div>
-        {voice.mode === 'sarvam' && <p className="mt-2 text-sm text-text-secondary">Sarvam processes microphone audio for live transcription.</p>}
+        {question.managed_speech && <p className="mt-2 text-sm text-text-secondary">Sarvam processes microphone audio for live transcription.</p>}
+        <p className="mt-5 text-text-secondary" role="status">
+          {voice.speaking ? 'Playing the question…' : voice.connecting ? 'Connecting to your microphone…'
+            : voice.finishing ? 'Finishing the transcript…' : voice.recording ? 'Microphone active. Speak your answer.'
+              : voice.heardQuestion ? 'The microphone is ready when you are.' : 'Play the question to continue.'}
+        </p>
         <div className="mt-4 flex flex-wrap items-center gap-4">
-          {voice.mode !== 'typed' && <>
-            <ReplayButton onReplay={() => { voice.setAutoPlay(true); voice.play(question); }} disabled={busy || voice.recording} />
-            {voice.recording ? <button className="text-link" disabled={busy} onClick={() => void voice.finishMic()}>Finish speaking</button>
-              : <button className="text-link" disabled={busy} onClick={() => void voice.startMic(question, draft.current.text)}>
-                {voice.speaking ? 'Interrupt and speak' : 'Start microphone'}
-              </button>}
-            {voice.autoPlay && <button className="text-link" onClick={() => { voice.setAutoPlay(false); voice.stopVoice(); }}>Mute interviewer</button>}
-          </>}
+          <ReplayButton label={voice.heardQuestion ? 'Replay question' : 'Play question'}
+            onReplay={() => play(question)} disabled={busy || voice.speaking || voice.recording || voice.connecting || voice.finishing} />
+          {voice.recording ? <button className="text-link" disabled={busy} onClick={() => void finishMic()}>Finish speaking</button>
+            : <button className="text-link disabled:opacity-50"
+              disabled={busy || voice.connecting || voice.finishing || !voice.heardQuestion}
+              onClick={() => void voice.startMic(question, draft.current.text)}>{voice.speaking ? 'Interrupt and speak' : 'Start microphone'}</button>}
         </div>
-        {voice.recording && <p className="mt-2 text-sm text-text-secondary" role="status">Microphone active. Review your transcript before submitting.</p>}
         {voice.message && <p className="mt-2 text-sm text-text-secondary" role="status">{voice.message}</p>}
-        <label className="form-label mt-6" htmlFor="candidate-answer">Your answer</label>
-        <textarea id="candidate-answer" className="form-control min-h-48 resize-y leading-7" placeholder="Type your answer or use the microphone." maxLength={8000}
-          value={answer} disabled={busy} onChange={(event) => {
-            voice.cancelMic();
-            updateAnswer(event.target.value, 'typed');
-          }}
-        />
+        <section className="mt-6 rounded-lg border border-border bg-surface p-4" aria-labelledby="answer-transcript">
+          <h2 id="answer-transcript" className="font-medium">Answer transcript</h2>
+          <p className="mt-2 break-words text-sm">
+            {answer}{voice.preview && <span className="text-text-secondary"> {voice.preview}</span>}
+            {!answer && !voice.preview && <span className="text-text-secondary">Your spoken answer will appear here.</span>}
+          </p>
+          {answer && !voice.recording && !voice.connecting && !voice.finishing &&
+            <button type="button" className="text-link mt-3 text-sm" disabled={busy}
+              onClick={() => { if (draft.current.mode) updateAnswer('', draft.current.mode); }}>Clear transcript</button>}
+        </section>
         {error && <p className="mt-4 rounded-lg border border-border bg-surface px-4 py-3 text-sm" role="alert">{error}</p>}
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap gap-4">
-            <button className="text-link text-sm" disabled={busy} onClick={() => void reconnect()}>Reconnect</button>
+            <button className="text-link text-sm" disabled={busy || voice.finishing} onClick={connectWithAudio}>Reconnect</button>
             <button className="text-link text-sm" disabled={busy} onClick={() => void finish()}>Finish interview</button>
           </div>
-          <SubmitButton disabled={busy || !answer.trim()} isSubmitting={busy} onSubmit={() => void submit()} />
+          <SubmitButton disabled={busy || voice.connecting || voice.recording || voice.finishing || voice.speaking || !answer.trim()} isSubmitting={busy} onSubmit={() => void submit()} />
         </div>
       </section>
     </main>

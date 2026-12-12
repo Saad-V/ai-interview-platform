@@ -2,14 +2,27 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, HttpUrl, StringConstraints, field_validator
 
 from app.models.organization import OrganizationKind, OrganizationRole
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Slug = Annotated[str, StringConstraints(min_length=2, max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
+JoinCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
 StudentNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Department = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+StudentName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Semester = Annotated[int, Field(ge=1, le=20)]
+YearOfStudy = Annotated[int, Field(ge=1, le=10)]
+
+
+def limit_website(value: HttpUrl) -> HttpUrl:
+    if len(str(value)) > 500:
+        raise ValueError("Website URL must be at most 500 characters.")
+    return value
+
+
+Website = Annotated[HttpUrl, AfterValidator(limit_website)]
 
 
 class OrganizationCreate(BaseModel):
@@ -35,6 +48,19 @@ class OrganizationView(BaseModel):
     kind: OrganizationKind
     active: bool
     practice_enabled: bool
+    website: str | None = None
+    institution_details: str | None = None
+
+
+class OrganizationSettings(BaseModel):
+    name: Name
+    website: Website | None = None
+    institution_details: str | None = Field(default=None, max_length=2000)
+
+
+class StaffInvitationCreate(BaseModel):
+    email: EmailStr
+    role: OrganizationRole
 
 
 class WorkspaceView(OrganizationView):
@@ -42,10 +68,27 @@ class WorkspaceView(OrganizationView):
     can_manage_members: bool
 
 
+class PlatformOrganizationView(OrganizationView):
+    deleted_at: datetime | None = None
+
+
 class WorkspaceAccess(BaseModel):
     user_id: uuid.UUID
     platform_admin: bool
+    can_start_personal_interview: bool
     organizations: list[WorkspaceView]
+
+
+class OrganizationJoin(BaseModel):
+    code: JoinCode
+
+
+class JoinCodeStatus(BaseModel):
+    expires_at: datetime | None = None
+
+
+class IssuedJoinCode(JoinCodeStatus):
+    code: str
 
 
 class MemberCreate(BaseModel):
@@ -60,6 +103,9 @@ class MemberUpdate(BaseModel):
     active: bool | None = None
     student_number: StudentNumber | None = None
     department: Department | None = None
+    display_name: StudentName | None = None
+    semester: Semester | None = None
+    year_of_study: YearOfStudy | None = None
 
 
 class MemberView(BaseModel):
@@ -76,7 +122,7 @@ class MemberView(BaseModel):
 class ProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
+    display_name: StudentName | None = None
     skills: str | None = Field(default=None, max_length=1000)
     professional_url: HttpUrl | None = None
     education: str | None = Field(default=None, max_length=1200)
@@ -91,10 +137,65 @@ class ProfileUpdate(BaseModel):
 
 
 class StudentProfile(MemberView):
+    semester: int | None = None
+    year_of_study: int | None = None
     skills: str | None
     professional_url: str | None
     education: str | None
     experience: str | None
+
+
+class RosterStudent(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID | None
+    email: EmailStr
+    display_name: str | None
+    student_number: str | None
+    department: str | None
+    semester: int | None = None
+    year_of_study: int | None = None
+    graduation_year: int | None = None
+    active: bool
+    source: str
+    has_resume: bool = False
+
+
+class StudentRecordWrite(BaseModel):
+    email: EmailStr
+    display_name: StudentName
+    student_number: StudentNumber | None = None
+    department: Department | None = None
+    semester: Semester | None = None
+    year_of_study: YearOfStudy | None = None
+    graduation_year: int | None = Field(default=None, ge=1900, le=2200)
+    active: bool = True
+
+
+class StudentRosterPage(BaseModel):
+    items: list[RosterStudent]
+    next_offset: int | None = None
+    departments: list[str] = Field(default_factory=list)
+    graduation_years: list[int] = Field(default_factory=list)
+
+
+class OrganizationStudentDetails(RosterStudent):
+    enrolled_at: datetime
+    skills: str | None = None
+    professional_url: str | None = None
+    education: str | None = None
+    experience: str | None = None
+    resumes: list["RosterResume"] = Field(default_factory=list)
+
+
+class RosterResume(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    filename: str
+    preferred: bool
+    parsing_status: str
 
 
 class InterviewCounts(BaseModel):

@@ -25,7 +25,9 @@ htmlcov/
 .neon
 
 # VS Code
-.vscode/
+/.vscode/*
+!/.vscode/tasks.json
+!/.vscode/start-mailpit.py
 .idea/
 
 # Frontend dependencies and build output
@@ -42,6 +44,7 @@ pnpm-debug.log*
 
 # Local uploads and generated user documents
 storage/
+/.tools/mailpit/
 
 # Temporary debugging and patch scripts
 /scratch_*.py
@@ -54,5 +57,5 @@ storage/
 # Windows
 Thumbs.db
 
-
 notes.txt
+.agents

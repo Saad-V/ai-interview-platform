@@ -1,14 +1,19 @@
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.dependencies import get_db
-from app.api.dependencies import get_current_user, require_owned_interview_session
+from app.api.dependencies import get_current_user, require_owned_interview_session, require_playable_interview
+from app.api.v1.integrations import email_origin
+from app.core.enums import InterviewStatus
+from app.models.integrations import ReportEmail
+from app.models.report import Report
 from app.models.user import User
 from app.models.interview_session import InterviewSession
 from app.services.usage_meter import session_scope, track_usage
-from app.services.organization_access import require_student_workspace
+from app.services.organization_access import INVITATION_REQUIRED, can_start_personal_interview
 from app.schemas.interview_runtime_schema import (
     SubmitAnswerRequest,
     SubmitAnswerResponse,
@@ -19,6 +24,8 @@ from app.schemas.interview_history import (
     InterviewSessionHistoryPage,
 )
 from app.schemas.interview_session import (
+    InterviewCompletion,
+    InterviewFeedback,
     InterviewSessionCreate,
     InterviewSessionResponse,
 )
@@ -51,8 +58,10 @@ def create_interview_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if interview.organization_id is not None:
-        require_student_workspace(db, interview.organization_id, current_user.id, for_practice=True)
+    if current_user.account_type == "organization":
+        raise HTTPException(403, "Use a student account to start an interview.")
+    if interview.organization_id is not None or not can_start_personal_interview(db, current_user):
+        raise HTTPException(403, INVITATION_REQUIRED)
     return create_interview(
         db=db,
         interview=interview,
@@ -126,14 +135,14 @@ def get_interview_session_turns(
 def start_interview_session(
     session_id: uuid.UUID,
     db: Session = Depends(get_db),
-    interview: InterviewSession = Depends(require_owned_interview_session),
+    interview: InterviewSession = Depends(require_playable_interview),
 ):
     with track_usage(session_scope(db, interview, "preparation")):
         return start_interview(db=db, interview_session_id=session_id)
 
 @router.post(
     "/{session_id}/begin",
-    dependencies=[Depends(require_owned_interview_session)],
+    dependencies=[Depends(require_playable_interview)],
 )
 def begin_interview(
     session_id: uuid.UUID,
@@ -152,14 +161,69 @@ def submit_answer(
     session_id: uuid.UUID,
     submit_answer_request: SubmitAnswerRequest,
     db: Session = Depends(get_db),
-    interview: InterviewSession = Depends(require_owned_interview_session),
+    interview: InterviewSession = Depends(require_playable_interview),
 ):
+    if interview.organization_id is not None and (
+        submit_answer_request.input_mode == "typed" or submit_answer_request.submission_id is None
+    ):
+        raise HTTPException(422, "Record your answer with the interview microphone.")
     with track_usage(session_scope(db, interview, "live_answer")):
         metadata = {"request": submit_answer_request} if submit_answer_request.submission_id is not None else {}
         return submit_answer_service(db=db, interview_session_id=session_id, answer=submit_answer_request.answer, **metadata)
 
 
 @router.post("/{session_id}/finish", status_code=status.HTTP_204_NO_CONTENT)
-def finish(db: Session = Depends(get_db), interview: InterviewSession = Depends(require_owned_interview_session)):
+def finish(db: Session = Depends(get_db), interview: InterviewSession = Depends(require_playable_interview)):
     finish_interview(db, interview)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def require_finished_interview(interview: InterviewSession = Depends(require_owned_interview_session)):
+    if interview.completed_at is None or interview.status not in {InterviewStatus.COMPLETED, InterviewStatus.FAILED}:
+        raise HTTPException(409, "Finish the interview before opening this page.")
+    return interview
+
+
+@router.get("/{session_id}/completion", response_model=InterviewCompletion)
+def get_completion(
+    response: Response,
+    db: Session = Depends(get_db),
+    interview: InterviewSession = Depends(require_finished_interview),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    row = db.execute(select(Report.report_json, ReportEmail.status)
+                     .outerjoin(ReportEmail, ReportEmail.report_id == Report.id)
+                     .where(Report.interview_session_id == interview.id)).one_or_none()
+    report, email = "none", "unavailable"
+    if row:
+        state = row.report_json.get("report_status")
+        if state == "FAILED":
+            report = "failed"
+        elif state in {"PENDING", "PROCESSING"}:
+            report = "preparing"
+        else:
+            report = "ready"
+        if row.status in {"sent", "delivered"}:
+            email = "sent"
+        elif row.status in {"failed", "bounced", "complained", "cancelled", "uncertain"}:
+            email = "failed"
+        elif (report == "preparing" or row.status in {"queued", "sending"}) and email_origin():
+            email = "pending"
+    return InterviewCompletion(
+        report=report, email=email,
+        feedback_submitted=interview.experience_rating is not None or bool(interview.experience_feedback),
+    )
+
+
+@router.put("/{session_id}/feedback", status_code=status.HTTP_204_NO_CONTENT)
+def save_feedback(
+    payload: InterviewFeedback,
+    db: Session = Depends(get_db),
+    interview: InterviewSession = Depends(require_finished_interview),
+):
+    if payload.rating is None and not payload.comments:
+        raise HTTPException(422, "Choose a rating or enter a comment.")
+    interview.experience_rating = payload.rating
+    interview.experience_feedback = payload.comments or None
+    db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

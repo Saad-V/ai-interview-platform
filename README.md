@@ -14,10 +14,23 @@ Most "AI interview" tools ask generic questions. AiiN builds the interview *from
 
 Apply `alembic upgrade head` against an isolated database before deploying revision `f21ac68d307e`. The migration preserves existing interviews in personal scope. Once you provision any workspace or platform administrator, roll back application releases with the additive schema in place and use a forward migration for schema fixes.
 
-1. Register the initial platform administrator using the regular sign-up flow. Verify the person through your internal process and obtain their account ID from **Workspaces**.
-2. From trusted operations with the intended database configured, run `python -m app.manage_platform_admin <account-id>`.
-3. Open **Workspaces → Platform administration**. Register an organization using the verified owner's account ID. The owner can enroll existing accounts by account ID after confirming their institutional identity. Student numbers and departments are managed by the institution.
-4. Enable student practice in the organization settings when ready. Enrolled students open their workspace from **Student portal**. Practice started there is counted in that organization. The personal practice and history routes remain available.
+1. Choose **Register an organization** and enter the institution’s details. The owner opens the verification email and sets a password. The organization and owner membership are created together, then the owner lands on the setup checklist.
+2. In **Team**, invite staff by email and choose a role. The recipient signs in with their existing account or sets up an account from the invitation.
+3. In **Students**, add a roster entry with the student’s institutional email and academic details. The student can be added before they create an account. Search the roster by name, USN, or email.
+4. Create and activate a program, then select students to invite. A first-time student opens the email link to verify their address, link their roster record, and continue to the interview.
+5. From trusted operations with the intended database configured, grant platform access using `python -m app.manage_platform_admin <account-email>`. Verify the person through your internal process first.
+
+Email onboarding uses `INTEGRATION_ENCRYPTION_KEY` and `PUBLIC_APP_URL`. Run the organization worker to deliver verification and invitation emails. Existing student memberships are backfilled into the roster. Legacy join codes and outstanding interview links remain supported by the backend during the transition.
+
+### Local email with Mailpit
+
+Set `EMAIL_BACKEND=mailpit` and `PUBLIC_APP_URL=http://localhost:5173` in `.env`. Keep `INTEGRATION_ENCRYPTION_KEY` configured so the worker can open queued invitation links. The development sender is `interviews@aiin.test` and SMTP is bound to `127.0.0.1:1025`.
+
+On Windows, put `mailpit.exe` from the [official Mailpit releases](https://github.com/axllent/mailpit/releases) in `.tools/mailpit/`. On macOS or Linux, install Mailpit and put it on `PATH`. Run **Start servers** in VS Code and open the [Mailpit inbox](http://127.0.0.1:8025). Queue or resend a student invitation from the program’s Participants page. Open the captured message and use the link while signed in as that student. Mailpit stores the messages in your workspace and keeps them off external mail servers. Restart the API and organization worker after changing the email backend.
+
+For real delivery, set `EMAIL_BACKEND=resend` and configure the verified sender and public frontend URL for that environment.
+
+Platform administrators can select **Delete** next to an organization to remove it from the current directory and revoke workspace access while retaining its history. **Deleted → Restore** brings it back as suspended. Choose **Activate** to reopen it to members.
 
 Store uploaded files outside the frontend and serve them through authenticated document routes. Set `DOCUMENT_STORAGE_ROOT` to a private durable volume accessible by every API process. Retain the existing relative `storage/` directory for uploads created before this migration. Use filesystem permissions and deployment-level encryption appropriate for student documents and back up the database and volume together.
 
@@ -27,7 +40,17 @@ The tenant API tests run against SQLite by default. To verify PostgreSQL behavio
 
 ## Campaigns, ingestion and billing
 
+Under **Import students**, upload a UTF-8 CSV or XLSX roster, or select a connected Google Form or Sheet. Map names and institutional email addresses, review duplicate USNs and missing resumes, then confirm. Drive resume references are downloaded through the organization’s Google connection. Open a student record to upload a private resume and see its processing status.
+
+Create a reusable cohort with roster filters or a fixed student list. In **Programs**, the creation wizard saves a draft with the selected participants and shows resume availability, keyword matching, and the maximum credit estimate. The current interview format is voice, with the shared evidence-based rubric.
+
+Open an active program and select **Scheduled rounds → Schedule rounds**. Choose a one-time, weekly, fortnightly, monthly, or custom schedule, set the local opening and invitation release times, and select roster students or cohorts. The capacity preview checks credits or PAYG headroom across all rounds. Confirming holds that capacity. A round’s schedule, recipients, and interview settings can be edited until invitations are generated. Pausing a schedule delays future invitation releases. Cancelling or expiring a round releases its unused capacity.
+
+Apply `alembic upgrade head` and run the organization worker with the email onboarding settings above. The worker generates links at each round’s release time and queues invitation and reminder emails. Fixed appointments include a calendar attachment. Candidates open their invitation and verify their email before selecting a resume, granting consent and testing their microphone. Coordinators can see delivery status and resend failed emails from **Scheduled rounds**.
+
 For interview voice modes, reconnect behavior, and initial speech benchmarks, see the [Phase 4 voice guide](docs/phase-4-voice.md).
+
+The organization overview shows overdue invitations, incomplete interviews, upcoming rounds, and reports awaiting evaluation. Student records include participation history. Program results compare departments and rounds using shared reports. The student overview shows the next invitation, recent feedback, and preparation exercises.
 
 Apply Alembic revision `73b0f582a6ca` on an isolated environment before deployment. After applying it, run the API and both workers against the same PostgreSQL database and private storage volume.
 
@@ -42,27 +65,33 @@ Generate the deployment's Fernet key once with `python -c "from cryptography.fer
 | Integration | Setup |
 | --- | --- |
 | Google Workspace | Enable Forms, Sheets and Drive APIs in the OAuth project. Register the exact `GOOGLE_REDIRECT_URI` and configure the OAuth client ID and secret. An organization owner connects their Google account from **Resume ingestion**. Choose a Form with the upload question ID or a linked Sheet with tab and column names. The authorized Google account needs access to the uploaded Drive files. Review production verification requirements for the chosen scopes. [Web server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) · [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) |
-| Postmark | Configure the server token and verified sender. Set the delivery/bounce/spam webhook at `/api/v1/webhooks/postmark` with HTTP Basic username `postmark` and the configured webhook secret as the password. An uncertain send remains visible for reconciliation or explicit resend. Resending or reminding rotates the invitation link. [Postmark webhooks](https://postmarkapp.com/developer/webhooks/webhooks-overview) |
+| Resend | Verify your sending domain, set a sending API key as `RESEND_API_KEY`, and set `RESEND_FROM_EMAIL` to an address on that domain. Leave click and open tracking off in the domain settings for private interview links. Register the public API URL ending in `/api/v1/webhooks/resend` for `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.failed`, and `email.suppressed`. Set `RESEND_WEBHOOK_SECRET` to the endpoint’s `whsec_…` signing secret. Restart the API and organization worker after updating their settings. [Resend webhooks](https://resend.com/docs/webhooks/introduction) |
 | Razorpay | Configure test credentials first. Point capture, failure, and processed-refund events to `/api/v1/webhooks/razorpay` and set the configured webhook secret. Checkouts use INR. Pending credit purchases and invoices update after an accepted webhook or provider reconciliation. Refunds initiated in Razorpay are reflected after the processed event. [Orders and payments](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) · [Webhook verification](https://razorpay.com/blog/payment-gateway-webhooks-india/) |
 
-1. In **Platform administration → Commercial settings**, set an organization billing policy, create the credit offers you intend to sell, and enter effective Sarvam rate versions. A plan purchase funds a one-, six- or twelve-month term. A renewal is a new term purchase. Recharges have a separate expiry.
+1. In **Platform administration → Plans and pricing**, create and publish monthly, six-month, and annual subscriptions or credit recharges. In **Billing**, configure organization policies and Sarvam rates. Organization owners buy plans and manually renew through **Billing and usage**. Recharges have a separate expiry.
 2. In **Organization → Resume ingestion**, start a Google import or upload for an enrolled student. Imports match an exact enrolled institutional email or student number. Review mismatches and inaccessible files in the import job. Students can also upload and select a preferred version.
 3. In **Organization → Campaigns**, create the campaign and upload the job description. Supply required and preferred skills for immediate matching or let the worker extract suggested requirements. Activate the campaign and queue invitations. Each launch snapshots the specific resume, JD, match and campaign configuration.
 4. Institutional attempts reserve one credit or PAYG spending headroom. Completed credit attempts consume the reservation. An unfinished reservation is released after 24 hours. PAYG charges settle after terminal evaluation from priced provider receipts and the policy saved at start. Reconcile unpriced receipts before closing the month. Spending limits gate new admissions based on charges and reservations.
-5. **Billing and usage** shows consumption and monthly exports. Billing months use Asia/Kolkata. The organization worker closes eligible periods automatically. Platform administrators can also close an eligible past month and inspect internal provider costs. Standard term purchase and renewal currently use checkout orders.
+5. **Billing and usage** shows consumption, payment history, and monthly exports. The organization worker closes eligible months in Asia/Kolkata and can email statement links through Resend. The platform billing overview includes organization activity and internal profitability.
 
-The campaign integration tests use simulated provider responses. Configure Google test-user consent, a Postmark test server or authorized recipient, and Razorpay test mode before checking external delivery and settlement. For PostgreSQL concurrency coverage, set `WORKSPACE_TEST_POSTGRES_URL` on a disposable database and run `python -m pytest tests/test_phase3_workflows.py`.
+The campaign integration tests use simulated provider responses. Configure Google test-user consent, a Resend test recipient, and Razorpay test mode before checking external delivery and settlement. For PostgreSQL concurrency coverage, set `WORKSPACE_TEST_POSTGRES_URL` on a disposable database and run `python -m pytest tests/test_phase3_workflows.py`.
+
+Count invitations, student verification links, reminders, and report emails toward the same Resend sending quota. [Resend plans and limits](https://resend.com/pricing)
 
 ---
 
 ## How It Works
 
-1. Upload the resume and job description, or start an institutional campaign using its pinned documents.
+1. Students open an interview invitation link from their organization and select a resume. The campaign supplies the job description.
 2. Prepare a question blueprint from structured candidate and role profiles. The backend enforces question count, difficulty, section mix, and the rubric.
-3. Submit typed or spoken answers. The adaptive controller advances, clarifies, or follows up within the session limits. Each committed answer queues an independent evaluation.
-4. Finish the interview or reach the session limit. After answer evaluation, the worker publishes transcript-backed findings and a preparation roadmap. The report shows evidence coverage and includes numeric totals when every rubric judgment is supported.
+3. Test the microphone before starting an invited attempt. The interviewer reads each question aloud and the student records a spoken answer. Each submitted transcript queues an independent evaluation.
+4. Finish the interview or reach the session limit. Leave optional experience feedback and close the tab. After evaluation, the organization worker emails the candidate a sign-in link to the finished report.
 
 See the [Phase 5 operations guide](docs/phase-5-operations.md) for report release, monthly reconciliation, deployment, and recovery.
+
+Interview speech uses Sarvam when `SARVAM_API_KEY` is configured and `SARVAM_SPEECH_ENABLED` is true. This is enabled by default. Browser speech is available as a fallback on browsers that support voice playback and recognition.
+
+Report email uses `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `PUBLIC_APP_URL`. Run both workers against the same database. Candidates can also open their finished reports from interview history.
 
 ## Architecture
 

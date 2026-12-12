@@ -683,6 +683,7 @@ def test_submit_answer_response_normalizes_final_report_scores():
     assert response.report is not None
     assert response.report.model_dump() == {
         "findings": [],
+        "question_feedback": [],
         "evidence_coverage": None,
         "overall_score": 84.0,
         "technical_score": 82.0,

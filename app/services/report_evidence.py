@@ -31,6 +31,37 @@ PRACTICE = {
     "COMMUNICATION": "Record a 90-second answer that starts with the conclusion and illustrates it with one example.",
 }
 
+SIGNIFICANCE = {
+    "ACCURACY": "A correct example shows where the concept applies and makes technical errors easier to spot.",
+    "COVERAGE": "Addressing each part gives the interviewer enough information to assess the requested topics.",
+    "REASONING": "Explaining a trade-off shows when your choice would work and when you would choose differently.",
+    "COMMUNICATION": "A clear conclusion and example help the interviewer follow your reasoning.",
+}
+
+
+def normalized_text(value):
+    return " ".join(re.findall(r"\w+", value.casefold()))
+
+
+def finding_feedback(key, answer, topics, strength):
+    padded_answer = f" {normalized_text(answer)} "
+    mentioned = [topic for topic in topics if f" {normalized_text(topic)} " in padded_answer]
+    missing = [topic for topic in topics if topic not in mentioned]
+    if strength:
+        return {
+            "observation": f"The answer explicitly mentioned {', '.join(mentioned)}." if mentioned
+            else "The verified excerpt supports this rubric strength.",
+        }
+    focus = (missing or mentioned or topics)[:2]
+    observation = (
+        f"The rubric found a coverage gap. The transcript did not explicitly mention {', '.join(missing[:2])}."
+        if key == "COVERAGE" and missing else "The rubric marked the quoted answer below the strength threshold for this criterion."
+    )
+    return {
+        "observation": observation, "why_it_matters": SIGNIFICANCE[key],
+        "practice": (f"Use {', '.join(focus)} as your practice topic. " if focus else "") + PRACTICE[key],
+    }
+
 
 def public_answer_evaluation(evaluation: dict, answer: str) -> dict:
     if not evaluation.get("evidence_policy"):
@@ -57,9 +88,16 @@ def public_answer_evaluation(evaluation: dict, answer: str) -> dict:
 def build_evidence_report(turns, *, failed_jobs: int = 0, terminal_failure: bool = False) -> dict:
     evaluations = []
     findings = []
+    question_feedback = []
     evaluated_count = verified_count = 0
     competency_coverage = {key: {"verified": 0, "gaps": 0} for key in RUBRIC_MAX_SCORES}
     for turn in turns:
+        exchange = turn.exchange_json or {}
+        question_findings = []
+        question_feedback.append({
+            "turn_number": turn.turn_number, "question": exchange.get("question") or "",
+            "judgments": question_findings,
+        })
         evaluation = turn.evaluation_json
         if not evaluation:
             continue
@@ -68,10 +106,14 @@ def build_evidence_report(turns, *, failed_jobs: int = 0, terminal_failure: bool
         except (TypeError, ValueError):
             continue
         evaluated_count += 1
-        exchange = turn.exchange_json or {}
         answer = exchange.get("candidate_answer") or ""
         verified_for_turn = 0
+        topics = list(dict.fromkeys(
+            str(topic).strip()[:120] for topic in (exchange.get("expected_topics") or []) if str(topic).strip()
+        ))[:3]
         for criterion in evaluation["criteria"]:
+            if criterion.get("evidence_verified") is False:
+                continue
             spans = evidence_spans(answer, criterion.get("evidence") or "")
             if not spans:
                 continue
@@ -82,16 +124,17 @@ def build_evidence_report(turns, *, failed_jobs: int = 0, terminal_failure: bool
             competency_coverage[key]["verified"] += 1
             strength = awarded / maximum >= 0.75
             competency_coverage[key]["gaps"] += int(not strength)
-            topics = [str(topic)[:120] for topic in (exchange.get("expected_topics") or [])[:3]]
-            findings.append({
+            question_findings.append({
                 "turn_id": str(turn.id), "turn_number": turn.turn_number,
                 "question": exchange.get("question") or "",
                 "criterion_id": key, "criterion": criterion["criterion"],
                 "kind": "strength" if strength else "practice",
                 "awarded_score": awarded, "maximum_score": maximum,
                 "spans": spans,
-                "practice": ("Revisit " + ", ".join(topics) + ". " if topics else "") + PRACTICE[key],
+                "practice": "",
+                **finding_feedback(key, answer, topics, strength),
             })
+        findings.extend(question_findings)
         verified_count += verified_for_turn
         if verified_for_turn == len(RUBRIC_MAX_SCORES):
             evaluations.append(evaluation)
@@ -100,6 +143,7 @@ def build_evidence_report(turns, *, failed_jobs: int = 0, terminal_failure: bool
     # per list so the roadmap does not repeat the same exercise.
     strengths, gaps = [], []
     seen = set()
+    exercises = set()
     for finding in sorted(findings, key=lambda row: (
         1 - row["awarded_score"] / row["maximum_score"] if row["kind"] == "strength"
         else row["awarded_score"] / row["maximum_score"],
@@ -108,6 +152,10 @@ def build_evidence_report(turns, *, failed_jobs: int = 0, terminal_failure: bool
         key = (finding["kind"], finding["criterion_id"])
         if key in seen:
             continue
+        exercise = normalized_text(finding["practice"])
+        if exercise and exercise in exercises:
+            continue
+        exercises.add(exercise)
         seen.add(key)
         (strengths if finding["kind"] == "strength" else gaps).append(finding)
 
@@ -135,5 +183,6 @@ def build_evidence_report(turns, *, failed_jobs: int = 0, terminal_failure: bool
         "evidence_coverage": {"verified": verified_count, "total": expected},
         "competency_coverage": competency_coverage,
         "findings": strengths + gaps,
+        "question_feedback": question_feedback,
         "narrative_source": "VERIFIED_RUBRIC",
     }

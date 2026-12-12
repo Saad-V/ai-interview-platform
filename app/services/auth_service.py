@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import uuid
 
+from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,7 +19,8 @@ from app.models.refresh_token import RefreshToken
 from app.models.user import User
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
-from app.schemas.auth import AuthResponse, UserCreate
+from app.schemas.auth import AuthResponse, StudentRegistration, UserCreate
+from app.services.organization_onboarding import join_student_workspace
 
 user_repository = UserRepository()
 refresh_token_repository = RefreshTokenRepository()
@@ -48,7 +50,7 @@ def _new_refresh_record(
     )
 
 
-def _create_auth_session(db: Session, user: User) -> AuthSession:
+def _create_auth_session(db: Session, user: User, *, workspace_slug: str | None = None) -> AuthSession:
     now = datetime.now(timezone.utc)
     raw_refresh_token = create_refresh_token()
     refresh_record = _new_refresh_record(
@@ -68,6 +70,7 @@ def _create_auth_session(db: Session, user: User) -> AuthSession:
         response=AuthResponse(
             access_token=create_access_token(str(user.id)),
             user=user,
+            workspace_slug=workspace_slug,
         ),
         refresh_token=raw_refresh_token,
     )
@@ -80,17 +83,26 @@ def register_user(db: Session, user_data: UserCreate) -> AuthSession:
         raise ValueError("An account with this email already exists.")
 
     try:
+        workspace = None
         user = user_repository.create(
             db,
             email=email,
             hashed_password=hash_password(user_data.password),
+            account_type="student",
         )
+        if isinstance(user_data, StudentRegistration):
+            user.display_name = user_data.display_name
+            if user_data.join_code:
+                workspace = join_student_workspace(db, user, user_data.join_code)
+        return _create_auth_session(db, user, workspace_slug=workspace.slug if workspace else None)
+    except HTTPException:
+        db.rollback()
+        raise
     except IntegrityError as exc:
         db.rollback()
         if user_repository.get_by_email(db, email) is not None:
             raise ValueError("An account with this email already exists.") from exc
         raise
-    return _create_auth_session(db, user)
 
 
 def authenticate_user(

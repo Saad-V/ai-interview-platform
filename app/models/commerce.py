@@ -34,6 +34,7 @@ class BillingPolicy(BaseModel):
     fee_paise: Mapped[int]
     credit_order: Mapped[str] = mapped_column(String(20), default="subscription_first")
     suspended: Mapped[bool] = mapped_column(default=False)
+    overdue_grace_days: Mapped[int | None]
 
 
 class ProviderRate(BaseModel):
@@ -62,6 +63,26 @@ class Checkout(BaseModel):
     provider_payment_id: Mapped[str | None] = mapped_column(String(120), unique=True)
     status: Mapped[str] = mapped_column(String(24), default="creating")
     refunded_paise: Mapped[int] = mapped_column(default=0)
+    reconcile_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Subscription(BaseModel):
+    __tablename__ = "billing_subscriptions"
+    __table_args__ = (
+        Index("ix_billing_subscription_org_start", "organization_id", "starts_at"),
+        CheckConstraint("renewal_mode = 'manual'", name="ck_subscription_renewal_mode"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    checkout_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("billing_checkouts.id"), unique=True)
+    offer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("billing_offers.id"))
+    renewed_from_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("billing_subscriptions.id"))
+    plan_snapshot: Mapped[dict] = mapped_column(JSON)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancel_at_term_end: Mapped[bool] = mapped_column(default=False)
+    renewal_mode: Mapped[str] = mapped_column(String(16), default="manual")
 
 
 class CreditLot(BaseModel):

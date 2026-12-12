@@ -2,6 +2,7 @@ import uuid
 import logging
 import json
 import hashlib
+from time import monotonic
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
@@ -53,6 +54,8 @@ from app.services.interview_runtime.controller import (
 )
 from app.services.interview_runtime.question_selector import (
     flatten_question_bank,
+    grounded_followup,
+    repeated_question,
     select_next_question,
 )
 from app.services.interview_runtime.state import (
@@ -522,6 +525,7 @@ def _submit_answer(
     receipt_token: uuid.UUID | None = None,
     request: SubmitAnswerRequest | None = None,
 ):
+    submission_started = monotonic()
     interview = interview_repository.get_by_id(
         db=db,
         interview_session_id=interview_session_id,
@@ -580,9 +584,14 @@ def _submit_answer(
     previous_turns = conversation_turn_repository.get_by_session_id(
         db=db,
         interview_session_id=interview_session_id,
-        recent_limit=4,
+        recent_limit=4 if "asked_followups" in state else 120,
     )
     recent_turns = [turn.exchange_json or {} for turn in previous_turns]
+    asked_followups = list(state["asked_followups"]) if "asked_followups" in state else [
+        str(turn.get("question", "")) for turn in recent_turns if turn.get("question_type") == "FOLLOW_UP"
+    ]
+    if current["question_type"] == "FOLLOW_UP" and current["question"] not in asked_followups:
+        asked_followups.append(current["question"])
     context = build_interview_controller_context(
         current_question=current,
         candidate_answer=answer,
@@ -596,6 +605,7 @@ def _submit_answer(
         consecutive_followups=int(state.get("consecutive_followups", 0)),
     )
 
+    controller_started = monotonic()
     try:
         decision = decide_next_action(context) if remaining_seconds > 0 else _fallback_live_decision()
     except LLMProviderError as exc:
@@ -606,6 +616,7 @@ def _submit_answer(
             type(exc).__name__,
         )
         decision = _fallback_live_decision()
+    controller_ms = round((monotonic() - controller_started) * 1000) if remaining_seconds > 0 else None
 
     action = decision.action
     probe_count = int(state.get("probe_count", 0))
@@ -619,6 +630,11 @@ def _submit_answer(
         action = "ADVANCE"
 
     remaining_seconds = interview.planned_duration_minutes * 60 - elapsed_seconds(state)
+    remaining_sections = {item["section_category"] for item in remaining_questions}
+    assessed_sections = {item["section_category"] for item in question_bank if item["question_id"] in asked_ids}
+    uncovered_sections = remaining_sections - assessed_sections
+    if action in {"PROBE", "CLARIFY"} and remaining_seconds < 35 + len(uncovered_sections) * 45:
+        action = "ADVANCE"
     if remaining_seconds <= 0 or decision.candidate_requested_stop:
         action = "END"
     elif action == "END":
@@ -640,6 +656,7 @@ def _submit_answer(
     next_state["version"] = int(state.get("version", 0)) + 1
     next_state["covered_topics"] = covered_topics
     next_state["missing_topics"] = missing_topics
+    next_state["asked_followups"] = asked_followups
     next_state["turn_number"] = int(state["turn_number"]) + 1
     next_state["last_action"] = action
     next_state["probe_count"] = probe_count
@@ -653,14 +670,11 @@ def _submit_answer(
 
     if action in {"PROBE", "CLARIFY"}:
         follow_up = (decision.follow_up_question or "").strip()
-        previously_asked = {
-            str(turn.get("question", "")).strip().casefold()
-            for turn in recent_turns
-        }
+        previously_asked = asked_followups + [str(turn.get("question", "")) for turn in recent_turns]
         if (
             not follow_up
-            or follow_up.casefold() == current["question"].casefold()
-            or follow_up.casefold() in previously_asked
+            or repeated_question(follow_up, previously_asked + [current["question"]] + [row["question"] for row in question_bank])
+            or not grounded_followup(follow_up, current, answer)
         ):
             action = "ADVANCE"
             next_state["last_action"] = action
@@ -673,6 +687,7 @@ def _submit_answer(
                 interviewer_message = interviewer_message or "Could you clarify one part of that for me?"
             next_state["consecutive_followups"] = consecutive_followups + 1
             next_state["follow_up_count"] = int(state.get("follow_up_count", 0)) + 1
+            asked_followups.append(follow_up)
             next_state["current_question"] = {
                 "question_id": f"{current_main_id}:followup:{state['turn_number']}",
                 "section_category": current.get("section_category", "FOLLOW_UP"),
@@ -690,6 +705,10 @@ def _submit_answer(
         if current_main_id and current_main_id not in completed_main_ids:
             completed_main_ids.append(current_main_id)
         next_state["completed_main_question_ids"] = completed_main_ids
+        next_state["section_coverage"] = {
+            category: sum(item["question_id"] in completed_main_ids for item in question_bank if item["section_category"] == category)
+            for category in {item["section_category"] for item in question_bank}
+        }
         next_state["probe_count"] = 0
         next_state["clarification_count"] = 0
         next_state["consecutive_followups"] = 0
@@ -699,6 +718,8 @@ def _submit_answer(
             asked_question_ids=asked_ids,
             covered_topics=covered_topics,
             missing_topics=missing_topics,
+            recent_questions=asked_followups,
+            prioritize_coverage=bool(uncovered_sections and remaining_seconds < 90 + len(uncovered_sections) * 75),
         )
         if next_main is None:
             completed = True
@@ -745,6 +766,10 @@ def _submit_answer(
             "receipt_token": receipt_token,
             "response": SubmitAnswerResponse.model_validate(response).model_dump(mode="json"),
             "voice_metrics": request.voice_metrics.model_dump(exclude_none=True) if request and request.voice_metrics else None,
+            "timings": {
+                "controller_ms": controller_ms,
+                "answer_processing_ms": round((monotonic() - submission_started) * 1000),
+            },
         }
 
     if not runtime_repository.persist_answer_transition(

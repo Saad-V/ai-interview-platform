@@ -63,13 +63,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     acceptAuthResponse(await authService.login(credentials));
   };
 
-  const register = async (credentials: Credentials) => {
-    acceptAuthResponse(await authService.register(credentials));
+  const acceptInvitation = async (token: string, password?: string) => {
+    const response = await authService.acceptInvitation(token, password);
+    acceptAuthResponse(response);
+    return response;
   };
 
   return (
     <AuthContext.Provider
-      value={{ user, isLoading, authError, login, register, logout }}
+      value={{ user, isLoading, authError, login, acceptInvitation, logout }}
     >
       {children}
     </AuthContext.Provider>

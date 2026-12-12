@@ -1,3 +1,4 @@
+import { useAuth } from '../hooks/useAuth';
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -49,8 +50,8 @@ export default function SetupPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const organizationId = searchParams.get('organization');
-  const { data: workspaces } = useWorkspaceAccess();
-  const organization = workspaces?.organizations.find(({ id, role }) => id === organizationId && role === 'student');
+  const { user } = useAuth();
+  const { data: workspaces, isPending: workspaceLoading, error: workspaceError } = useWorkspaceAccess();
   const dispatch = useInterviewDispatch();
 
   const [resumeFile, setResumeFile] = useState<File | null>(null);
@@ -75,7 +76,6 @@ export default function SetupPage() {
       const session = await interviewService.createSession({
         planned_duration_minutes: duration,
         difficulty,
-        organization_id: organizationId || undefined,
       });
 
       dispatch({
@@ -98,6 +98,25 @@ export default function SetupPage() {
     }
   };
 
+  if (user?.account_type === 'organization') {
+    return <main className="mx-auto max-w-xl px-5 pb-16 pt-28">
+      <h1 className="editorial text-4xl">Manage interviews from your organization</h1>
+      <p className="mt-3 text-text-secondary">Open your organization to create interview programs and invite students.</p>
+      <Link className="primary-action mt-5" to="/workspaces">Open workspaces</Link>
+    </main>;
+  }
+
+  if (organizationId || !workspaces?.can_start_personal_interview) {
+    return <main className="mx-auto max-w-xl px-5 pb-16 pt-28">
+      <h1 className="editorial text-4xl">{workspaceLoading ? 'Checking your workspace…' : 'Interview invitation required'}</h1>
+      {workspaceError && <p className="mt-3" role="alert">{errorMessage(workspaceError)}</p>}
+      {!workspaceLoading && <>
+        <p className="mt-3 text-text-secondary">Open the interview invitation link shared by your organization.</p>
+        <Link className="primary-action mt-5" to="/student">Open student portal</Link>
+      </>}
+    </main>;
+  }
+
   return (
     <div className="min-h-screen pb-20" style={{ paddingTop: '120px', paddingLeft: '24px', paddingRight: '24px' }}>
       <motion.div 
@@ -119,9 +138,6 @@ export default function SetupPage() {
               <h1 className="editorial mt-3 text-5xl md:text-6xl">
                 Set up your interview
               </h1>
-              {organizationId && <p className="mt-2 text-sm text-text-secondary">
-                {organization ? `Organization practice · ${organization.name}` : 'Organization practice'}
-              </p>}
               <p className="mt-3 max-w-xl text-text-secondary">
                 Add your resume and the job description. We&apos;ll shape a practice session around both.
               </p>

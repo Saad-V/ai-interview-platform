@@ -1,8 +1,9 @@
-"""Grant platform administration to a verified account UUID from trusted operations."""
+"""Grant platform administration to a verified account from trusted operations."""
 
 import argparse
 import uuid
 
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.session import session_local
@@ -12,12 +13,19 @@ from app.models.user import User
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("user_id", type=uuid.UUID)
+    parser.add_argument("account", help="Account email or UUID")
     args = parser.parse_args()
     with session_local.begin() as db:
-        if db.get(User, args.user_id) is None:
+        if "@" in args.account:
+            user = db.scalar(select(User).where(func.lower(User.email) == args.account.strip().lower()))
+        else:
+            try:
+                user = db.get(User, uuid.UUID(args.account))
+            except ValueError:
+                parser.error("Enter an account email or UUID.")
+        if user is None:
             parser.error("Account not found.")
-        db.execute(insert(PlatformAdministrator).values(user_id=args.user_id).on_conflict_do_nothing(
+        db.execute(insert(PlatformAdministrator).values(user_id=user.id).on_conflict_do_nothing(
             index_elements=[PlatformAdministrator.user_id],
         ))
     print("Platform administrator access granted.")

@@ -29,6 +29,14 @@ class ReportFinding(BaseModel):
     maximum_score: int
     spans: list[EvidenceSpan]
     practice: str
+    observation: str | None = None
+    why_it_matters: str | None = None
+
+
+class QuestionFeedback(BaseModel):
+    turn_number: int
+    question: str
+    judgments: list[ReportFinding]
 
 
 class EvidenceCoverage(BaseModel):
@@ -38,6 +46,7 @@ class EvidenceCoverage(BaseModel):
 
 class InterviewReportResponse(BaseModel):
     findings: list[ReportFinding] = Field(default_factory=list)
+    question_feedback: list[QuestionFeedback] = Field(default_factory=list)
     evidence_coverage: EvidenceCoverage | None = None
     rubric_version: str | None = None
     overall_score: float | None = Field(

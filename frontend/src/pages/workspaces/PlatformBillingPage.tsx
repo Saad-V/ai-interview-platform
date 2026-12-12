@@ -5,7 +5,6 @@ import api from '../../services/api';
 import { buttonClass, fieldClass, useWorkspaceContext, type Organization } from '../../services/workspace';
 import { ActionError } from './WorkspaceLayout';
 
-type Offer = {id: string; name: string; months: number; credits: number; price_paise: number; active: boolean};
 type Usage = {id: string; session_id: string | null; model: string; outcome: string; quantities: Record<string, number>; cost_nanorupees: number | null};
 type Summary = {
   period: string; provider_cost_nanorupees: number; unpriced_requests: number; captured_paise: number; refunded_paise: number;
@@ -15,28 +14,46 @@ type Summary = {
   attempts_without_receipts: number;
   estimated_sales_paise: number; overhead_paise: number | null; estimated_margin_nanorupees: number | null;
   provider_cost_by_operation_nanorupees: Record<string, number>;
+  payg_markup_and_fees_nanorupees: number | null;
+  cost_per_settled_interview_nanorupees: number | null;
 };
+type Portfolio = {
+  period: string; organizations_created: number; monthly_active_organizations: number;
+  students_added: number; student_records: number; interviews: number; completed: number; next_offset: number | null;
+  items: (Summary & { organization_id: string; name: string })[];
+};
+type Policy = { mode: string; monthly_limit_paise: number; hold_paise: number; markup_bps: number;
+  fee_paise: number; credit_order: string; suspended: boolean; overdue_grace_days: number | null };
 const inr = (paise: number) => `₹${(paise / 100).toFixed(2)}`;
 const cost = (nanorupees: number) => `₹${(nanorupees / 1_000_000_000).toFixed(4)}`;
 
-export default function PlatformBillingPage() {
+export default function PlatformBillingPage({ usageOnly = false }: { usageOnly?: boolean }) {
   const { platform_admin, user_id } = useWorkspaceContext();
   const [organizationId, setOrganizationId] = useState('');
   const [period, setPeriod] = useState('');
+  const [offset, setOffset] = useState(0);
   const client = useQueryClient();
-  const offersKey = ['platform-offers', user_id];
   const usageKey = ['platform-provider-usage', user_id, organizationId];
+  const portfolioKey = ['platform-billing-portfolio', user_id];
+  const portfolio = useQuery({
+    queryKey: [...portfolioKey, period, offset], enabled: platform_admin && !usageOnly,
+    queryFn: async ({ signal }) => (await api.get<Portfolio>('/platform/billing/portfolio', {
+      signal, params: { period: period || undefined, offset },
+    })).data,
+  });
   const orgs = useQuery({
     queryKey: ['platform-organizations', user_id], enabled: platform_admin,
-    queryFn: async ({ signal }) => (await api.get<Organization[]>('/platform/organizations', { signal })).data,
-  });
-  const offers = useQuery({
-    queryKey: offersKey, enabled: platform_admin,
-    queryFn: async ({ signal }) => (await api.get<Offer[]>('/platform/billing/offers', { signal })).data,
+    queryFn: async ({ signal }) => (await api.get<Organization[]>('/platform/organizations', {
+      signal, params: { include_deleted: true },
+    })).data,
   });
   const usage = useQuery({
     queryKey: usageKey, enabled: Boolean(platform_admin && organizationId),
     queryFn: async ({ signal }) => (await api.get<Usage[]>(`/platform/billing/organizations/${organizationId}/usage`, { signal })).data,
+  });
+  const policy = useQuery({
+    queryKey: [...usageKey, 'policy'], enabled: Boolean(platform_admin && organizationId && !usageOnly),
+    queryFn: async ({ signal }) => (await api.get<Policy | null>(`/platform/billing/organizations/${organizationId}/policy`, { signal })).data,
   });
   const summary = useQuery({
     queryKey: [...usageKey, 'summary', period], enabled: Boolean(platform_admin && organizationId),
@@ -44,59 +61,62 @@ export default function PlatformBillingPage() {
       signal, params: { period: period || undefined },
     })).data,
   });
-  const operations = useQuery({
-    queryKey: ['platform-operations', user_id], enabled: platform_admin,
-    queryFn: async ({ signal }) => (await api.get<Record<string, number>>('/platform/operations', { signal })).data,
-  });
   const action = useMutation({
     mutationFn: ({ path, method, data }: { path: string; method?: 'post' | 'patch' | 'put'; data?: unknown }) => api.request({
       url: '/platform/billing' + path, method: method ?? 'post', data,
     }),
     onSuccess: async () => {
-      await client.invalidateQueries({queryKey: offersKey});
       await client.invalidateQueries({queryKey: usageKey});
+      await client.invalidateQueries({queryKey: portfolioKey});
     },
   });
   if (!platform_admin) return <h1 className="editorial text-4xl">Platform access required</h1>;
   return <div className="space-y-6">
-    <Link className="text-link" to="/platform">← Platform administration</Link>
-    <h1 className="editorial text-4xl">Commercial settings</h1>
-    <ActionError error={offers.error ?? orgs.error ?? usage.error ?? summary.error ?? operations.error ?? action.error} />
-    <details className="card space-y-3 p-5">
-      <summary className="cursor-pointer font-medium">Operational status</summary>
-      <button className="text-link" type="button" onClick={() => void operations.refetch()}>Refresh status</button>
-      <dl className="grid gap-2 text-sm sm:grid-cols-2">
-        {Object.entries(operations.data ?? {}).map(([label, value]) => (
-          <div key={label}><dt className="capitalize">{label.replaceAll('_', ' ')}</dt><dd>{value}</dd></div>
-        ))}
-      </dl>
-    </details>
+    <Link className="text-link" to="/platform">← Organizations</Link>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="editorial text-4xl">{usageOnly ? 'Provider usage' : 'Billing'}</h1>
+      {!usageOnly && <Link className={buttonClass} to="/platform/plans">Manage plans and pricing</Link>}
+    </header>
+    <ActionError error={orgs.error ?? usage.error ?? policy.error ?? summary.error ?? portfolio.error ?? action.error} />
+    <label className="block max-w-xs">Billing month<input className={fieldClass} type="month" value={period} onChange={(event) => {
+      setPeriod(event.target.value);
+      setOffset(0);
+    }} /></label>
+    {!usageOnly && <section className="card space-y-4 p-5">
+      <h2 className="text-xl font-semibold">Monthly business overview{portfolio.data && ` · ${portfolio.data.period}`}</h2>
+      {portfolio.isPending && <p role="status">Loading business overview…</p>}
+      {portfolio.data && <>
+        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
+          {Object.entries({
+            'Organizations added': portfolio.data.organizations_created,
+            'Organizations with interviews': portfolio.data.monthly_active_organizations,
+            'Students added': portfolio.data.students_added,
+            'Student records': portfolio.data.student_records,
+            'Interviews': portfolio.data.interviews,
+            'Completed': portfolio.data.completed,
+          }).map(([label, value]) => <div key={label}><dt className="text-sm">{label}</dt><dd className="text-2xl font-semibold">{value}</dd></div>)}
+        </dl>
+        {portfolio.data.items.length ? <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+          <thead><tr className="border-b border-border">
+            {['Organization', 'Estimated sales', 'Provider cost', 'Overhead', 'Estimated margin'].map((label) => <th className="p-2" key={label} scope="col">{label}</th>)}
+          </tr></thead>
+          <tbody>{portfolio.data.items.map((item) => <tr className="border-b border-border" key={item.organization_id}>
+            <th className="p-2 font-medium" scope="row"><button className="text-link text-left" onClick={() => setOrganizationId(item.organization_id)}>{item.name}</button></th>
+            <td className="p-2">{inr(item.estimated_sales_paise)}</td>
+            <td className="p-2">{cost(item.provider_cost_nanorupees)}</td>
+            <td className="p-2">{item.overhead_paise === null ? 'Unrecorded' : inr(item.overhead_paise)}</td>
+            <td className="p-2">{item.estimated_margin_nanorupees === null ? 'Pending' : cost(item.estimated_margin_nanorupees)}</td>
+          </tr>)}</tbody>
+        </table></div> : <p>No organizations for this month.</p>}
+        {(offset > 0 || portfolio.data.next_offset !== null) && <div className="flex gap-4">
+          <button className="text-link" type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>Previous organizations</button>
+          <button className="text-link" type="button" disabled={portfolio.data.next_offset === null} onClick={() => setOffset(portfolio.data?.next_offset ?? offset)}>Next organizations</button>
+        </div>}
+      </>}
+    </section>}
+
     {action.isSuccess && <p role="status">Saved.</p>}
-    <section className="card space-y-3 p-5">
-      <h2 className="text-xl font-semibold">Billing offers</h2>
-      <ul className="divide-y divide-border">
-        {offers.data?.map((offer) => <li key={offer.id} className="flex flex-wrap justify-between gap-3 py-3">
-          <span>{offer.name} · {offer.credits} credits · ₹{(offer.price_paise / 100).toFixed(2)}</span>
-          <button className="text-link" disabled={action.isPending} onClick={() => action.mutate({path: `/offers/${offer.id}?active=${!offer.active}`, method: 'patch'})}>{offer.active ? 'Deactivate' : 'Activate'}</button>
-        </li>)}
-      </ul>
-      <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const data = new FormData(form);
-        action.mutate({path: '/offers', data: {
-          name: data.get('name'), months: Number(data.get('months')), credits: Number(data.get('credits')),
-          price_paise: Math.round(Number(data.get('price')) * 100), validity_days: Number(data.get('validity')),
-        }}, {onSuccess: () => form.reset()});
-      }}>
-        <label>Offer name<input className={fieldClass} required name="name" maxLength={120} /></label>
-        <label>Term<select className={fieldClass} name="months"><option value="0">Recharge</option><option value="1">One month</option><option value="6">Six months</option><option value="12">Twelve months</option></select></label>
-        <label>Interview credits<input className={fieldClass} type="number" min={1} name="credits" required /></label>
-        <label>Price in INR<input className={fieldClass} type="number" min={1} step="0.01" name="price" required /></label>
-        <label>Recharge expiry in days<input className={fieldClass} type="number" min={1} name="validity" defaultValue={365} required /></label>
-        <div><button className={buttonClass} disabled={action.isPending}>Create offer</button></div>
-      </form>
-    </section>
+    {!usageOnly && <>
     <form className="card grid gap-3 p-5 sm:grid-cols-2" onSubmit={(event) => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -105,20 +125,27 @@ export default function PlatformBillingPage() {
         hold_paise: Math.round(Number(data.get('hold')) * 100), markup_bps: Math.round(Number(data.get('markup')) * 100),
         fee_paise: Math.round(Number(data.get('fee')) * 100), credit_order: data.get('credit_order'),
         suspended: data.has('suspended'),
+        overdue_grace_days: data.get('overdue') === '' ? null : Number(data.get('overdue')),
       }});
     }}>
       <h2 className="text-xl font-semibold sm:col-span-2">Organization billing policy</h2>
       <label>Organization<select className={fieldClass} required value={organizationId} onChange={(event) => setOrganizationId(event.target.value)}>
-        <option value="">Select organization</option>{orgs.data?.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+        <option value="">Select organization</option>{orgs.data?.map((org) => <option key={org.id} value={org.id}>
+          {org.name}{org.deleted_at ? ' (deleted)' : ''}
+        </option>)}
       </select></label>
-      <label>Billing mode<select className={fieldClass} name="mode"><option value="credits">Interview credits</option><option value="payg">Pay as you go</option></select></label>
-      <label>Monthly PAYG limit in INR<input className={fieldClass} name="limit" type="number" min={0} step="0.01" defaultValue={0} /></label>
-      <label>Reservation per PAYG interview in INR<input className={fieldClass} name="hold" type="number" min={0} step="0.01" defaultValue={0} /></label>
-      <label>Provider cost markup %<input className={fieldClass} name="markup" type="number" min={0} step="0.01" defaultValue={0} /></label>
-      <label>Fixed PAYG fee in INR<input className={fieldClass} name="fee" type="number" min={0} step="0.01" defaultValue={0} /></label>
-      <label>Credit consumption order<select className={fieldClass} name="credit_order"><option value="subscription_first">Subscription first</option><option value="earliest_expiry">Earliest expiry first</option></select></label>
-      <label className="flex gap-2"><input name="suspended" type="checkbox" /> Suspend billing</label>
-      <div><button className={buttonClass} disabled={action.isPending || !organizationId}>Save policy</button></div>
+      {organizationId && policy.isPending && <p role="status">Loading organization policy…</p>}
+      {organizationId && policy.isSuccess && <fieldset className="contents" key={`${organizationId}:${JSON.stringify(policy.data)}`}>
+        <label>Billing mode<select className={fieldClass} name="mode" defaultValue={policy.data?.mode ?? 'credits'}><option value="credits">Interview credits</option><option value="payg">Pay as you go</option></select></label>
+        <label>Monthly PAYG limit in INR<input className={fieldClass} name="limit" type="number" min={0} step="0.01" defaultValue={(policy.data?.monthly_limit_paise ?? 0) / 100} /></label>
+        <label>Reservation per PAYG interview in INR<input className={fieldClass} name="hold" type="number" min={0} step="0.01" defaultValue={(policy.data?.hold_paise ?? 0) / 100} /></label>
+        <label>Provider cost markup %<input className={fieldClass} name="markup" type="number" min={0} step="0.01" defaultValue={(policy.data?.markup_bps ?? 0) / 100} /></label>
+        <label>Fixed PAYG fee in INR<input className={fieldClass} name="fee" type="number" min={0} step="0.01" defaultValue={(policy.data?.fee_paise ?? 0) / 100} /></label>
+        <label>Days after invoice before pausing PAYG<input className={fieldClass} name="overdue" type="number" min={0} max={90} placeholder="Disabled" defaultValue={policy.data?.overdue_grace_days ?? ''} /></label>
+        <label>Credit consumption order<select className={fieldClass} name="credit_order" defaultValue={policy.data?.credit_order ?? 'subscription_first'}><option value="subscription_first">Subscription first</option><option value="earliest_expiry">Earliest expiry first</option></select></label>
+        <label className="flex gap-2"><input name="suspended" type="checkbox" defaultChecked={policy.data?.suspended} /> Suspend billing</label>
+        <div><button className={buttonClass} disabled={action.isPending}>Save policy</button></div>
+      </fieldset>}
     </form>
     <form className="card grid gap-3 p-5 sm:grid-cols-2" onSubmit={(event) => {
       event.preventDefault();
@@ -135,14 +162,21 @@ export default function PlatformBillingPage() {
         <option value="input_tokens">Input tokens</option><option value="output_tokens">Output tokens</option>
         <option value="cached_input_tokens">Cached input tokens</option><option value="stt_seconds">Speech recognition seconds</option>
         <option value="tts_characters">Speech synthesis characters</option>
+        <option value="embedding_tokens">Embedding tokens</option><option value="document_pages">Document pages</option>
       </select></label>
       <label>INR per million units<input className={fieldClass} type="number" min={0} step="0.000001" name="price" required /></label>
       <label>Effective local time<input className={fieldClass} type="datetime-local" name="effective" required /></label>
       <div><button className={buttonClass} disabled={action.isPending}>Save provider rate</button></div>
     </form>
+    </>}
+    {usageOnly && <label className="block max-w-md">Organization
+      <select className={fieldClass} value={organizationId} onChange={(event) => setOrganizationId(event.target.value)}>
+        <option value="">Select organization</option>
+        {orgs.data?.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+      </select>
+    </label>}
     {organizationId && <section className="card space-y-3 p-5">
       <h2 className="text-xl font-semibold">Monthly reconciliation</h2>
-      <label>Billing month<input className={fieldClass} type="month" value={period} onChange={(event) => setPeriod(event.target.value)} /></label>
       {summary.data && <div className="space-y-1 text-sm">
         <p>{summary.data.period} · Captured {inr(summary.data.captured_paise)} · Refunded {inr(summary.data.refunded_paise)} · Net collected {inr(summary.data.net_collected_paise)}</p>
         <p>Observed provider cost {cost(summary.data.provider_cost_nanorupees)} · {summary.data.unpriced_requests} requests awaiting pricing</p>
@@ -151,8 +185,9 @@ export default function PlatformBillingPage() {
         <p>{summary.data.reserved_attempts} reserved attempts · {summary.data.attempts_needing_review} need billing review</p>
         {summary.data.attempts_without_receipts > 0 && <p>{summary.data.attempts_without_receipts} settled attempts lack usage receipts</p>}
         <p>Estimated sales {inr(summary.data.estimated_sales_paise)} · PAYG {inr(summary.data.payg_accrued_paise)} · Subscription credits {inr(summary.data.subscription_allocated_paise)} · Recharges {inr(summary.data.recharge_allocated_paise)}</p>
+        {summary.data.payg_markup_and_fees_nanorupees !== null && <p>PAYG markup and fees {cost(summary.data.payg_markup_and_fees_nanorupees)}</p>}
         <p>Allocated overhead {summary.data.overhead_paise === null ? 'unrecorded' : inr(summary.data.overhead_paise)} · Estimated margin {summary.data.estimated_margin_nanorupees === null ? 'pending reconciliation' : cost(summary.data.estimated_margin_nanorupees)}</p>
-        {summary.data.settled_attempts > 0 && <p>Recorded provider cost per settled attempt {cost(summary.data.provider_cost_nanorupees / summary.data.settled_attempts)}</p>}
+        {summary.data.cost_per_settled_interview_nanorupees !== null && <p>Average cost per settled interview including overhead {cost(summary.data.cost_per_settled_interview_nanorupees)}</p>}
         <ul>
           {Object.entries(summary.data.provider_cost_by_operation_nanorupees).map(([operation, amount]) => (
             <li key={operation}>{operation.replaceAll('_', ' ')} · {cost(amount)}</li>
@@ -192,7 +227,7 @@ export default function PlatformBillingPage() {
         </li>)}
       </ul>
     </section>}
-    <form className="card space-y-3 p-5" onSubmit={(event) => {
+    {!usageOnly && <form className="card space-y-3 p-5" onSubmit={(event) => {
       event.preventDefault();
       const id = encodeURIComponent(String(new FormData(event.currentTarget).get('checkout')).trim());
       action.mutate({path: `/checkouts/${id}/reconcile`});
@@ -200,6 +235,6 @@ export default function PlatformBillingPage() {
       <h2 className="text-xl font-semibold">Payment reconciliation</h2>
       <label>Checkout ID<input className={fieldClass} name="checkout" required maxLength={36} /></label>
       <button className={buttonClass} disabled={action.isPending}>Reconcile payment and refunds</button>
-    </form>
+    </form>}
   </div>;
 }

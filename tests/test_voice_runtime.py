@@ -16,7 +16,7 @@ from app.ai.providers.errors import LLMInvalidResponseError
 from app.ai.providers.sarvam import SarvamProvider
 from app.ai.schemas import LiveInterviewDecisionSchema
 from app.core.config import settings
-from app.core.enums import InterviewDifficulty, InterviewStatus
+from app.core.enums import InterviewStatus
 from app.main import app
 from app.models.commerce import ProviderUsage
 from app.models.conversation_turn import ConversationTurn
@@ -30,18 +30,22 @@ from app.services import interview_service, speech
 from app.workers import evaluation_worker
 from test_interview_blueprint_service import _valid_blueprint_payload
 from test_organization_workspaces import workspace_engine, workspaces  # noqa: F401
+from test_phase3_workflows import commerce, configure_policy, make_campaign, upload_version  # noqa: F401
 
 
 @pytest.fixture
-def live_session(workspaces, monkeypatch):
-    request, ids, _, _, engine = workspaces
-    session_id = uuid.uuid4()
+def live_session(commerce, monkeypatch):
+    request, ids, org, _, engine = commerce
+    configure_policy(request, org, mode="payg", monthly_limit_paise=1000, hold_paise=600)
+    _, invitation_token = make_campaign(request, ids, org, engine)
+    resume = upload_version(request, org, "student_a", "resume.txt", b"Candidate with Python and SQL experience.")
+    attempt = request("POST", "/student/invitations/start", "student_a", json={
+        "token": invitation_token, "resume_version_id": resume["id"], "request_id": str(uuid.uuid4()), "consent": True,
+    })
+    assert attempt.status_code == 200, attempt.text
+    session_id = uuid.UUID(attempt.json()["session_id"])
     with Session(engine) as db:
-        db.add(InterviewSession(
-            id=session_id, user_id=ids["student_a"], status=InterviewStatus.READY,
-            difficulty=InterviewDifficulty.EASY, planned_duration_minutes=10,
-        ))
-        db.flush()
+        db.get(InterviewSession, session_id).status = InterviewStatus.READY
         db.add(InterviewBlueprint(
             interview_session_id=session_id, blueprint_json=_valid_blueprint_payload(), model_used="fixture",
         ))
@@ -76,6 +80,8 @@ def test_reconnect_stale_turn_and_answer_replay_are_transactional(live_session, 
     monkeypatch.setattr(interview_service, "decide_next_action", choose)
     assert request("POST", path + "/begin", "student_a").json() == question
     assert request("POST", path + "/answer", "student_b", json=request_body(question)).status_code == 404
+    assert request("POST", path + "/answer", "student_a", json={"answer": "typed text"}).status_code == 422
+    assert request("POST", path + "/answer", "student_a", json=request_body(question, input_mode="typed")).status_code == 422
     assert request("POST", path + "/answer", "student_a", json=request_body(question, runtime_version=3)).status_code == 409
     payload = request_body(question)
     first = request("POST", path + "/answer", "student_a", json=payload)
@@ -161,7 +167,11 @@ def test_expired_silent_interview_abandons_without_evaluation(live_session, monk
         assert db.scalar(select(func.count(EvaluationJob.id))) == 0
 
 
-def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, monkeypatch):
+@pytest.mark.parametrize(("language", "partial", "final"), [
+    ("en-IN", "left", "left join"),
+    ("hi-IN", "मैंने SQL", "मैंने SQL में left join इस्तेमाल किया"),
+])
+def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, monkeypatch, language, partial, final):
     request, engine, session_id, path, question = live_session
     sent = []
 
@@ -178,9 +188,11 @@ def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, 
             event = json.loads(payload)
             sent.append(event)
             if event["event"] == "audio_input":
-                self.queue.put_nowait(json.dumps({"event": "transcript.partial", "text": "left"}))
+                self.queue.put_nowait(json.dumps({"event": "vad.speech_start"}))
+                self.queue.put_nowait(json.dumps({"event": "transcript.partial", "text": partial}))
             elif event["event"] == "end":
-                self.queue.put_nowait(json.dumps({"event": "transcript.final", "text": "left join"}))
+                self.queue.put_nowait(json.dumps({"event": "vad.speech_end"}))
+                self.queue.put_nowait(json.dumps({"event": "transcript.final", "text": final}))
                 self.queue.put_nowait(json.dumps({"event": "session.end", "audio_duration_s": 1.2}))
 
         def __aiter__(self):
@@ -198,7 +210,7 @@ def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, 
 
     monkeypatch.setattr(speech, "connect_transcriber", lambda _: Provider())
     monkeypatch.setattr(speech, "connect_synthesizer", lambda: httpx.AsyncClient(transport=httpx.MockTransport(synthesize)))
-    arguments = {"runtime_version": 0, "language": "en-IN"}
+    arguments = {"runtime_version": 0, "language": language}
     assert request("POST", path + "/voice-ticket", "student_b", json=arguments).status_code == 404
     token = request("POST", path + "/voice-ticket", "student_a", json=arguments).json()["ticket"]
     client = TestClient(app)
@@ -207,12 +219,12 @@ def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, 
             with client.websocket_connect("/api/v1" + path + "/speech", headers={"Origin": "https://disallowed.example"}):
                 pytest.fail("Unauthorized origin was accepted.")
         with client.websocket_connect("/api/v1" + path + "/speech", headers={"Origin": settings.parsed_cors_allowed_origins[0]}) as socket:
-            socket.send_json({"ticket": token, "language": "en-IN"})
+            socket.send_json({"ticket": token, "language": language})
             assert socket.receive_json() == {"type": "ready"}
             socket.send_bytes(bytes(3200))
-            assert socket.receive_json() == {"type": "partial", "text": "left"}
+            assert socket.receive_json() == {"type": "partial", "text": partial}
             socket.send_text("end")
-            assert socket.receive_json() == {"type": "final", "text": "left join"}
+            assert socket.receive_json() == {"type": "final", "text": final}
             assert socket.receive_json() == {"type": "ended"}
     finally:
         client.close()
@@ -225,6 +237,9 @@ def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, 
         rows = {row.operation: row for row in db.scalars(select(ProviderUsage).where(ProviderUsage.session_id == session_id))}
         assert rows["speech_stt"].quantities == {"stt_seconds": 1.2}
         assert rows["speech_tts"].quantities == {"tts_characters": len(question["question"])}
+        stt = db.scalar(select(InterviewEvent).where(InterviewEvent.interview_session_id == session_id, InterviewEvent.kind == "speech.stt"))
+        assert stt.detail["language"] == language and stt.detail["voiced_segments"] == 1
+        assert stt.detail["final_after_speech_ms"] >= 0
         assert db.get(InterviewSession, session_id).status == InterviewStatus.FAILED
         assert db.scalar(select(func.count(EvaluationJob.id))) == 0
 

@@ -73,7 +73,7 @@ export default function PreparingPage() {
           return;
         }
         if (session.status === InterviewStatus.COMPLETED) {
-          navigate(`/sessions/${sessionId}`, {replace: true});
+          navigate(`/interview/${sessionId}/complete`, {replace: true});
           return;
         }
       } catch {

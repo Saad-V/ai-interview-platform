@@ -10,7 +10,20 @@ import type {
   AnswerSubmissionRequest,
 } from '../types/interview';
 
+type InterviewCompletion = {
+  report: 'none' | 'preparing' | 'ready' | 'failed';
+  email: 'pending' | 'sent' | 'failed' | 'unavailable';
+  feedback_submitted: boolean;
+};
+
 export const interviewService = {
+  getCompletion: async (sessionId: string): Promise<InterviewCompletion> =>
+    (await api.get<InterviewCompletion>(`/interview-sessions/${sessionId}/completion`)).data,
+
+  sendFeedback: async (sessionId: string, feedback: { rating?: number; comments: string }): Promise<void> => {
+    await api.put(`/interview-sessions/${sessionId}/feedback`, feedback);
+  },
+
   getReport: async (sessionId: string, signal?: AbortSignal): Promise<InterviewReport | null> => {
     const response = await api.get<InterviewReport | null>(`/interview-sessions/${sessionId}/report`, { signal });
     return response.data;

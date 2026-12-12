@@ -172,6 +172,7 @@ class InterviewRuntimeRepository:
         receipt_token: uuid.UUID | None = None,
         response: dict[str, Any] | None = None,
         voice_metrics: dict | None = None,
+        timings: dict | None = None,
     ) -> bool:
         """Compare-and-set runtime state and insert the answer atomically."""
         try:
@@ -211,6 +212,7 @@ class InterviewRuntimeRepository:
                     kind="answer.committed", detail={
                         "question_id": exchange_json["question_id"], "action": exchange_json["controller_action"],
                         "input_mode": exchange_json["input_mode"], "voice_metrics": voice_metrics or {},
+                        "timings": timings or {},
                     },
                 ))
 

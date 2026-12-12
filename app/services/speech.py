@@ -103,7 +103,8 @@ def finalize_speech(
 def connect_transcriber(language: str):
     options = urlencode({
         "model": STT_MODEL, "language_code": language, "sample_rate": SAMPLE_RATE, "encoding": "linear16",
-        "stream_type": "fast", "mode": "transcribe", "endpointing": "vad", "silence_duration_ms": 650,
+        "stream_type": "fast", "mode": "transcribe" if language == "en-IN" else "codemix",
+        "endpointing": "vad", "silence_duration_ms": 850,
         "return_timestamps": "true",
     })
     return connect(

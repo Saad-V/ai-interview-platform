@@ -1,140 +1,77 @@
 import { useState, type FormEvent } from 'react';
-import axios from 'axios';
-import { ArrowRight } from 'lucide-react';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-
+import { Link, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { authService } from '../services/authService';
+import { buttonClass, errorMessage, fieldClass } from '../services/workspace';
+import type { OrganizationSignup } from '../types/auth';
 
-interface AuthPageProps {
-  mode: 'login' | 'register';
-}
-
-interface RedirectState {
-  from?: {
-    pathname?: string;
-  };
-}
-
-function getErrorMessage(error: unknown) {
-  if (axios.isAxiosError<{ detail?: string }>(error)) {
-    return error.response?.data?.detail ?? 'Unable to authenticate. Please try again.';
-  }
-  return 'Unable to authenticate. Please try again.';
-}
-
-export default function AuthPage({ mode }: AuthPageProps) {
-  const { user, isLoading, authError, login, register } = useAuth();
+export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
+  const { user, isLoading, authError, login } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const isRegistering = mode === 'register';
+  const from = (location.state as { from?: { pathname: string; search?: string; hash?: string } } | null)?.from;
+  const destination = from?.pathname.startsWith('/') && !from.pathname.startsWith('//')
+    ? from.pathname + (from.search ?? '') + (from.hash ?? '') : '/workspaces';
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [emailConfigured, setEmailConfigured] = useState(true);
+  const registering = mode === 'register';
 
-  if (isLoading) {
-    return null;
-  }
-  if (user) {
-    return <Navigate to="/setup" replace />;
-  }
+  if (isLoading) return null;
+  if (user && !busy) return <Navigate to={destination} replace />;
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
-    setIsSubmitting(true);
-
+    const fields = new FormData(event.currentTarget);
+    const value = (name: string) => String(fields.get(name) ?? '').trim();
+    const email = value('email');
+    setBusy(true);
+    setError('');
     try {
-      const credentials = { email, password };
-      if (isRegistering) {
-        await register(credentials);
+      if (registering) {
+        const result = await authService.registerOrganization({
+          email, organization_name: value('organization_name'),
+          organization_kind: value('organization_kind') as OrganizationSignup['organization_kind'],
+          website: value('website') || undefined, institution_details: value('institution_details') || undefined,
+        });
+        setEmailConfigured(result.email_configured);
+        setPendingEmail(email);
       } else {
-        await login(credentials);
+        await login({ email, password: String(fields.get('password') ?? '') });
       }
-      const destination = (location.state as RedirectState | null)?.from?.pathname ?? '/setup';
-      navigate(destination, { replace: true });
-    } catch (submitError) {
-      setError(getErrorMessage(submitError));
+    } catch (failure) {
+      setError(errorMessage(failure));
     } finally {
-      setIsSubmitting(false);
+      setBusy(false);
     }
-  };
+  }
 
-  return (
-    <main className="flex min-h-screen items-center justify-center px-5 pb-12 pt-28">
-      <section className="card-bordered w-full max-w-md p-7 md:p-9">
-        <p className="eyebrow text-text-muted">Your private workspace</p>
-        <h1 className="editorial mt-3 text-4xl">
-          {isRegistering ? 'Create your account' : 'Welcome back.'}
-        </h1>
-        <p className="mb-7 mt-3 text-sm leading-6 text-text-secondary">
-          {isRegistering
-            ? 'Create an account to keep your interviews and documents private.'
-            : 'Sign in to continue to your private interview workspace.'}
-        </p>
-
-        {(error || authError) && (
-          <div
-            role="alert"
-            className="mb-5 rounded-lg border border-border bg-surface px-4 py-3 text-sm text-text-secondary"
-          >
-            {error ?? authError}
-          </div>
-        )}
-
-        <form className="space-y-5" onSubmit={handleSubmit}>
-          <label className="form-label">
-            Email address
-            <input
-              autoComplete="email"
-              className="form-control mt-2"
-              type="email"
-              required
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-            />
-          </label>
-
-          <label className="form-label">
-            Password
-            <input
-              autoComplete={isRegistering ? 'new-password' : 'current-password'}
-              className="form-control mt-2"
-              type="password"
-              minLength={8}
-              maxLength={128}
-              required
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-          </label>
-
-          <button
-            className="primary-action w-full disabled:cursor-not-allowed disabled:opacity-50"
-            type="submit"
-            disabled={isSubmitting}
-          >
-            {isSubmitting
-              ? 'Please wait…'
-              : isRegistering
-                ? 'Create account'
-                : 'Sign in'}
-            {!isSubmitting && (
-              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-            )}
-          </button>
+  return <main className="mx-auto max-w-xl px-5 pb-16 pt-28">
+    <section className="card space-y-5 p-6 sm:p-8">
+      <h1 className="editorial text-4xl">{pendingEmail && registering ? (emailConfigured ? 'Check your email' : 'Verification pending')
+        : registering ? 'Register your organization' : 'Sign in'}</h1>
+      {pendingEmail && registering ? <>
+        <p>{emailConfigured ? <>Open the verification link sent to <strong>{pendingEmail}</strong> to set your password and open your organization.</>
+          : 'Email delivery is unavailable. Contact the platform administrator to finish registration.'}</p>
+        <button type="button" className="text-link" onClick={() => setPendingEmail('')}>Back to registration</button>
+      </> : <>
+        {registering && <p className="text-sm text-text-secondary">Use your work email. Students and invited staff can open the link sent to them.</p>}
+        {(error || authError) && <p role="alert" className="rounded-md border border-border p-3 text-sm">{error || authError}</p>}
+        <form className="space-y-4" onSubmit={submit} key={mode}>
+          <label className="block text-sm font-medium">Email address<input className={fieldClass} name="email" required autoComplete="email" type="email" /></label>
+          {registering ? <>
+            <label className="block text-sm font-medium">Organization name<input className={fieldClass} name="organization_name" required maxLength={160} autoComplete="organization" /></label>
+            <label className="block text-sm font-medium">Organization type<select className={fieldClass} name="organization_kind">
+              <option value="academic">Academic institution</option><option value="company">Company</option><option value="training">Training organization</option>
+            </select></label>
+            <label className="block text-sm font-medium">Website (optional)<input className={fieldClass} name="website" type="url" maxLength={500} placeholder="https://example.edu" /></label>
+            <label className="block text-sm font-medium">Institution details (optional)<textarea className={fieldClass} name="institution_details" maxLength={2000} /></label>
+          </> : <label className="block text-sm font-medium">Password<input className={fieldClass} name="password" required minLength={8} maxLength={128} autoComplete="current-password" type="password" /></label>}
+          <button type="submit" className={buttonClass} disabled={busy}>{busy ? 'Please wait…' : registering ? 'Send verification link' : 'Sign in'}</button>
         </form>
-
-        <p className="mt-7 text-center text-sm text-text-secondary">
-          {isRegistering ? 'Already have an account?' : 'New to AiiN?'}{' '}
-          <Link
-            className="text-link font-medium"
-            to={isRegistering ? '/login' : '/register'}
-          >
-            {isRegistering ? 'Sign in' : 'Create an account'}
-          </Link>
-        </p>
-      </section>
-    </main>
-  );
+        {registering ? <Link className="text-link text-sm" to="/login">Already have an account? Sign in</Link>
+          : <Link className="text-link text-sm" to="/register">Register an organization</Link>}
+      </>}
+    </section>
+  </main>;
 }

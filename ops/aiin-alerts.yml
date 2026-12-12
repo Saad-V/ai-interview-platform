@@ -1,0 +1,45 @@
+groups:
+  - name: aiin-production
+    rules:
+      - alert: AiiNMetricsUnavailable
+        expr: up{job="aiin"} == 0 or absent(up{job="aiin"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: AiiN metrics are unavailable
+      - alert: AiiNEvaluationBacklog
+        expr: aiin_oldest_pending_seconds > 600 or aiin_evaluation_expired_claims > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: AiiN evaluations are delayed
+      - alert: AiiNProviderFailures
+        expr: aiin_provider_failures_24h >= 5 or aiin_evaluation_failures_24h >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: AiiN recorded at least five provider or evaluation failures
+      - alert: AiiNUsageNeedsReview
+        expr: aiin_receipts_needing_pricing_24h > 0 or aiin_attempt_billing_needs_review > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: AiiN usage needs billing reconciliation
+      - alert: AiiNEmailDeliveryFailures
+        expr: aiin_email_failures_24h >= 5 or aiin_uncertain_invitation_deliveries > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: AiiN email delivery needs review
+      - alert: AiiNPaymentReconciliation
+        expr: aiin_unconfirmed_checkouts > 0 or aiin_failed_payments_24h >= 5 or aiin_payments_needing_review > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: AiiN has unconfirmed or repeatedly failed payments

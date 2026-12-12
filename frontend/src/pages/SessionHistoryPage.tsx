@@ -2,7 +2,9 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import axios from 'axios';
 import { ArrowDownRight, Plus } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
 import { sessionHistoryService } from '../services/sessionHistoryService';
+import { useWorkspaceAccess } from '../services/workspace';
 
 function getErrorMessage(error: unknown) {
   if (axios.isAxiosError<{ detail?: string }>(error)) {
@@ -19,8 +21,11 @@ function formatDate(value: string) {
 }
 
 export default function SessionHistoryPage() {
+  const { user } = useAuth();
+  const { data: access } = useWorkspaceAccess();
+  const canStart = access?.can_start_personal_interview;
   const historyQuery = useInfiniteQuery({
-    queryKey: ['interview-history'],
+    queryKey: ['interview-history', user?.id],
     queryFn: ({ pageParam }) =>
       sessionHistoryService.listSessions({ cursor: pageParam ?? undefined }),
     initialPageParam: null as string | null,
@@ -30,19 +35,18 @@ export default function SessionHistoryPage() {
   const sessions = historyQuery.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <main className="mx-auto min-h-screen max-w-4xl px-5 pb-20 pt-28 sm:px-8">
+    <div className="mx-auto max-w-4xl">
       <header className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-8">
         <div>
-          <p className="eyebrow text-text-muted">Your practice</p>
           <h1 className="editorial mt-3 text-5xl sm:text-6xl">Interview history</h1>
           <p className="mt-3 text-text-secondary">
-            Pick up where you left off, or revisit feedback from a completed session.
+            Review your interview activity and feedback.
           </p>
         </div>
-        <Link className="primary-action" to="/setup">
+        {canStart && <Link className="primary-action" to="/setup">
           <Plus size={17} />
           New interview
-        </Link>
+        </Link>}
       </header>
 
       {historyQuery.isLoading && (
@@ -64,11 +68,11 @@ export default function SessionHistoryPage() {
 
       {!historyQuery.isLoading && !historyQuery.error && sessions.length === 0 && (
         <section className="mt-10 rounded-xl border border-border bg-surface px-6 py-10 text-center">
-          <h2 className="editorial text-3xl">Your first practice starts here.</h2>
+          <h2 className="editorial text-3xl">No interviews yet</h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-text-secondary">
-            Once you start an interview, this is where you can find its progress and feedback.
+            {canStart ? 'Your interview progress and feedback will appear here.' : 'Open your organization’s invitation link to take an interview.'}
           </p>
-          <Link className="primary-action mt-6" to="/setup">Start an interview</Link>
+          {canStart && <Link className="primary-action mt-6" to="/setup">Start an interview</Link>}
         </section>
       )}
 
@@ -131,6 +135,6 @@ export default function SessionHistoryPage() {
           )}
         </section>
       )}
-    </main>
+    </div>
   );
 }

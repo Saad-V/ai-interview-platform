@@ -1,9 +1,11 @@
 import ReportEvidence from '../components/ReportEvidence';
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
 import { sessionHistoryService } from '../services/sessionHistoryService';
 import { InterviewStatus } from '../types/interview';
+import { useWorkspaceAccess } from '../services/workspace';
 
 function getErrorMessage(error: unknown) {
   if (axios.isAxiosError(error)) {
@@ -27,8 +29,14 @@ function getErrorMessage(error: unknown) {
 
 export default function SessionDetailPage() {
   const { sessionId } = useParams();
+  const { state } = useLocation();
+  const backTo = typeof state?.backTo === 'string' && /^\/student\/[^/]+\/(reports|history)$/.test(state.backTo)
+    ? state.backTo : '/sessions';
+  const { user } = useAuth();
+  const { data: access } = useWorkspaceAccess();
+  const canStart = access?.can_start_personal_interview;
   const sessionQuery = useQuery({
-    queryKey: ['interview-history', sessionId],
+    queryKey: ['interview-history', user?.id, sessionId],
     queryFn: () => {
       if (!sessionId) throw new Error('Session ID is required.');
       return sessionHistoryService.getSession(sessionId);
@@ -40,7 +48,7 @@ export default function SessionDetailPage() {
     ),
   });
   const turnsQuery = useQuery({
-    queryKey: ['interview-history', sessionId, 'turns'],
+    queryKey: ['interview-history', user?.id, sessionId, 'turns'],
     queryFn: () => {
       if (!sessionId) throw new Error('Session ID is required.');
       return sessionHistoryService.getTurns(sessionId);
@@ -50,15 +58,15 @@ export default function SessionDetailPage() {
 
   if (sessionQuery.isLoading) {
     return (
-      <main className="mx-auto min-h-screen max-w-4xl px-5 pt-32 sm:px-8">
+      <div className="mx-auto max-w-4xl">
         <p className="text-sm text-text-secondary" role="status">Loading interview details…</p>
-      </main>
+      </div>
     );
   }
 
   if (sessionQuery.error || !sessionQuery.data) {
     return (
-      <main className="mx-auto min-h-screen max-w-4xl px-5 pt-32 sm:px-8">
+      <div className="mx-auto max-w-4xl">
         <p className="text-sm text-text-secondary" role="alert">
           {sessionQuery.error ? getErrorMessage(sessionQuery.error) : 'Interview details are unavailable.'}
         </p>
@@ -69,10 +77,10 @@ export default function SessionDetailPage() {
         >
           Try again
         </button>
-        <Link className="text-link mt-4 inline-block text-sm" to="/sessions">
+        <Link className="text-link mt-4 inline-block text-sm" to={backTo}>
           Back to interview history
         </Link>
-      </main>
+      </div>
     );
   }
 
@@ -80,8 +88,8 @@ export default function SessionDetailPage() {
   const turns = turnsQuery.data ?? [];
 
   return (
-    <main className="mx-auto min-h-screen max-w-4xl px-5 pb-20 pt-28 sm:px-8">
-      <Link className="text-link text-sm" to="/sessions">← Interview history</Link>
+    <div className="mx-auto max-w-4xl">
+      <Link className="text-link text-sm" to={backTo}>{backTo.endsWith('/reports') ? '← Reports and feedback' : '← Interview history'}</Link>
       <header className="mt-7 border-b border-border pb-8">
         <p className="eyebrow text-text-muted">
           {session.status.replaceAll('_', ' ')} · {session.difficulty}
@@ -97,9 +105,9 @@ export default function SessionDetailPage() {
         </p>
       </header>
       {(session.status === InterviewStatus.READY || session.status === InterviewStatus.IN_PROGRESS || session.status === InterviewStatus.PARSING) && (
-        <Link className="primary-action mt-5" to={`${session.status === InterviewStatus.PARSING ? '/preparing' : '/interview'}/${session.id}`}>
+        canStart ? <Link className="primary-action mt-5" to={`${session.status === InterviewStatus.PARSING ? '/preparing' : '/interview'}/${session.id}`}>
           Continue interview
-        </Link>
+        </Link> : <p className="mt-5 text-sm text-text-secondary">Open your organization’s invitation link to continue.</p>
       )}
 
       {['PENDING', 'PROCESSING'].includes(session.report?.report_status ?? '') && (
@@ -286,6 +294,6 @@ export default function SessionDetailPage() {
           </ol>
         )}
       </section>
-    </main>
+    </div>
   );
 }

@@ -104,7 +104,7 @@ export async function startManagedTranscription(
     node.port.onmessage = ({ data: frame }: MessageEvent<ArrayBuffer>) => {
       if (connection.readyState !== WebSocket.OPEN || ending) return;
       if (connection.bufferedAmount > 64_000) {
-        onError('The network cannot keep up with the microphone. Reconnect or type your answer.');
+        onError('The network cannot keep up with the microphone. Start the microphone again to retry.');
         close();
         return;
       }
@@ -137,7 +137,20 @@ export async function playManagedSpeech(
   onAudible: () => void,
 ) {
   const { sessionId, version, language, signal } = options;
-  await context.resume();
+  if (context.state !== 'running') {
+    let timeout: number | undefined;
+    try {
+      await Promise.race([
+        context.resume(),
+        new Promise<never>((_, reject) => {
+          timeout = window.setTimeout(() => reject(new Error('Browser audio is paused.')), 1500);
+        }),
+      ]);
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+  signal.throwIfAborted();
   const response = await api.post<ReadableStream<Uint8Array>>(
     `/interview-sessions/${sessionId}/speak`, { runtime_version: version, language },
     { adapter: 'fetch', responseType: 'stream', signal },

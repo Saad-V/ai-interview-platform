@@ -8,23 +8,31 @@ import { ActionError, Metrics } from './WorkspaceLayout';
 type Attempt = {
   attempt_id: string; student_id: string; resume_version_id: string; attempt_number: number;
   interview_status: string; report_status: string | null; organization_released_at: string | null; shareable: boolean;
+  student_name?: string | null; score: number | null; round_number: number | null;
 };
+type ScoreGroup = { label: string | number | null; count: number; average_score: number };
 type Outcomes = {
   invited: number; attempts: number; completed: number; released: number; scored: number; average_score: number | null;
   competencies: Record<string, { verified: number; gaps: number }>;
+  breakdown: { departments: ScoreGroup[]; rounds: ScoreGroup[];
+    students: { student_id: string; student_name: string | null; average_score: number; count: number }[];
+    comparison: {
+    student_id: string; student_name: string | null; first_score: number; latest_score: number; change: number; rounds_scored: number;
+  }[] };
   can_release: boolean; items: Attempt[]; next_offset: number | null;
 };
 
-export default function CampaignOutcomes({ endpoint, userId, studentLabel }: {
+export default function CampaignOutcomes({ endpoint, userId, studentLabel, focusedAttempt, clearFocus }: {
   endpoint: string; userId: string; studentLabel: (id: string) => string;
+  focusedAttempt?: string; clearFocus: () => void;
 }) {
   const client = useQueryClient();
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string>();
   const key = ['campaign-outcomes', userId, endpoint];
   const outcomes = useQuery({
-    queryKey: [...key, offset],
-    queryFn: async ({ signal }) => (await api.get<Outcomes>(endpoint, { signal, params: { offset } })).data,
+    queryKey: [...key, offset, focusedAttempt],
+    queryFn: async ({ signal }) => (await api.get<Outcomes>(endpoint, { signal, params: { offset: focusedAttempt ? 0 : offset, attempt_id: focusedAttempt } })).data,
   });
   const detail = useQuery({
     queryKey: [...key, 'report', selected],
@@ -46,7 +54,7 @@ export default function CampaignOutcomes({ endpoint, userId, studentLabel }: {
   const next = data?.next_offset;
 
   return <section className="card space-y-4 p-5">
-    <h3 className="text-xl font-semibold">Campaign outcomes</h3>
+    <h3 className="text-xl font-semibold">Program results</h3>
     <ActionError error={outcomes.error ?? release.error ?? detail.error} />
     {outcomes.isPending && <p role="status">Loading outcomes…</p>}
     {data && <>
@@ -57,10 +65,43 @@ export default function CampaignOutcomes({ endpoint, userId, studentLabel }: {
           <li key={name}><span className="capitalize">{name.toLowerCase()}</span> · {value.gaps} practice gaps across {value.verified} verified judgments</li>
         ))}
       </ul>
+      {data.breakdown && <div className="grid gap-4 lg:grid-cols-2">
+        {([['Department performance', data.breakdown.departments], ['Round performance', data.breakdown.rounds]] as const)
+          .map(([label, groups]) => <section className="rounded-lg border border-border p-4" key={label}>
+            <h4 className="font-semibold">{label}</h4>
+            {groups.filter((item) => label !== 'Round performance' || item.label !== null).map((item) => <p className="mt-2 text-sm" key={item.label ?? 'unknown'}>
+              {label === 'Round performance' ? `Round ${item.label}` : item.label ?? 'Department unassigned'} · {item.average_score}/100 across {item.count} {item.count === 1 ? 'report' : 'reports'}
+            </p>)}
+            {!groups.some((item) => label !== 'Round performance' || item.label !== null) && <p className="mt-2 text-sm text-text-secondary">No shared scores yet.</p>}
+          </section>)}
+        {Boolean(data.breakdown.comparison.length) && <section className="overflow-x-auto rounded-lg border border-border p-4 lg:col-span-2">
+          <h4 className="font-semibold">Student improvement across rounds</h4>
+          <table className="mt-2 w-full text-left text-sm">
+            <thead><tr><th scope="col">Student</th><th scope="col">First</th><th scope="col">Latest</th><th scope="col">Change</th><th scope="col">Rounds scored</th></tr></thead>
+            <tbody>{data.breakdown.comparison.map((row) => <tr className="border-t border-border" key={row.student_id}>
+              <th scope="row" className="py-2 font-medium">{row.student_name || studentLabel(row.student_id)}</th>
+              <td>{row.first_score}</td><td>{row.latest_score}</td><td>{row.change > 0 ? '+' : ''}{row.change} pts</td><td>{row.rounds_scored}</td>
+            </tr>)}</tbody>
+          </table>
+        </section>}
+        {Boolean(data.breakdown.students?.length) && <details className="rounded-lg border border-border p-4 lg:col-span-2">
+          <summary className="cursor-pointer font-semibold">Compare student scores</summary>
+          <table className="mt-2 w-full text-left text-sm">
+            <thead><tr><th scope="col">Student</th><th scope="col">Average / 100</th><th scope="col">Shared scores</th></tr></thead>
+            <tbody>{data.breakdown.students.map((row) => <tr className="border-t border-border" key={row.student_id}>
+              <th scope="row" className="py-2 font-medium">{row.student_name || studentLabel(row.student_id)}</th>
+              <td>{row.average_score}</td><td>{row.count}</td>
+            </tr>)}</tbody>
+          </table>
+        </details>}
+      </div>}
+      {focusedAttempt && <button className="text-link" onClick={() => { setOffset(0); clearFocus(); }}>Show all attempts</button>}
       {data.items.length === 0 && <p className="text-sm text-text-secondary">No attempts on this page.</p>}
       <ul className="divide-y divide-border">
         {data.items.map((item) => <li className="space-y-1 py-3" key={item.attempt_id}>
-          <p className="break-words">{studentLabel(item.student_id)} · Attempt {item.attempt_number} · {(item.report_status ?? item.interview_status).toLowerCase().replaceAll('_', ' ')}</p>
+          <p className="break-words">{item.student_name || studentLabel(item.student_id)}{item.round_number && ` · Round ${item.round_number}`}
+            {' · '}Attempt {item.attempt_number} · {(item.report_status ?? item.interview_status).toLowerCase().replaceAll('_', ' ')}
+            {item.score !== null && ` · ${item.score}/100`}</p>
           <div className="flex flex-wrap gap-3">
             {item.organization_released_at && <button className="text-link" onClick={() => setSelected(item.attempt_id)}>View shared report</button>}
             {data.can_release && item.shareable && <button className="text-link" disabled={release.isPending}

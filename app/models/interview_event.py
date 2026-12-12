@@ -9,7 +9,10 @@ from app.models.base_model import BaseModel
 
 class InterviewEvent(BaseModel):
     __tablename__ = "interview_events"
-    __table_args__ = (Index("ix_interview_events_session_created", "interview_session_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_interview_events_session_created", "interview_session_id", "created_at"),
+        Index("ix_interview_events_created_at", "created_at"),
+    )
 
     interview_session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_sessions.id", ondelete="CASCADE"))
     runtime_version: Mapped[int | None]

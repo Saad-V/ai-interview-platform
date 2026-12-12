@@ -24,6 +24,30 @@ class EmailDelivery(BaseModel):
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ReportEmail(BaseModel):
+    __tablename__ = "report_emails"
+    __table_args__ = (Index("ix_report_emails_due", "status", "due_at"),)
+
+    report_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("reports.id", ondelete="CASCADE"), unique=True)
+    status: Mapped[str] = mapped_column(String(24), default="queued")
+    provider_message_id: Mapped[str | None] = mapped_column(String(120), unique=True)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(default=0)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StatementEmail(BaseModel):
+    __tablename__ = "billing_statement_emails"
+    __table_args__ = (Index("ix_billing_statement_email_due", "status", "due_at"),)
+
+    invoice_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("billing_invoices.id"), unique=True)
+    status: Mapped[str] = mapped_column(String(24), default="queued")
+    provider_message_id: Mapped[str | None] = mapped_column(String(120), unique=True)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(default=0)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class GoogleConnection(BaseModel):
     __tablename__ = "google_connections"
 

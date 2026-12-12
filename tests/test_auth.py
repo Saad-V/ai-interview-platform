@@ -106,9 +106,10 @@ def test_register_user_normalizes_email_and_returns_auth_session(monkeypatch):
 
     monkeypatch.setattr(auth_service.user_repository, "get_by_email", get_user)
 
-    def create_user(_db, email, hashed_password):
+    def create_user(_db, email, hashed_password, account_type):
         captured["email"] = email
         captured["hashed_password"] = hashed_password
+        captured["account_type"] = account_type
         return stored_user
 
     monkeypatch.setattr(auth_service.user_repository, "create", create_user)
@@ -122,6 +123,7 @@ def test_register_user_normalizes_email_and_returns_auth_session(monkeypatch):
     assert response.response.user.email == "candidate@example.com"
     assert captured["lookup_email"] == "candidate@example.com"
     assert captured["email"] == "candidate@example.com"
+    assert captured["account_type"] == "student"
     assert verify_password("secure-password", captured["hashed_password"])
     assert decode_access_token(response.response.access_token)["sub"] == str(user_id)
     assert response.refresh_token

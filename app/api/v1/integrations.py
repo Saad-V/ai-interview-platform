@@ -1,24 +1,24 @@
+import json
 import secrets
 import uuid
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Cookie, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.v1.organizations import CurrentUser, Database, ROSTER_READERS, commit, record_event, require_staff
 from app.core.config import settings
-from app.models.integrations import EmailDelivery, GoogleConnection, GoogleImport, GoogleImportRow, GoogleOAuthState
-from app.models.organization import Organization, OrganizationRole
+from app.models.integrations import EmailDelivery, GoogleConnection, GoogleImport, GoogleImportRow, GoogleOAuthState, ReportEmail, StatementEmail
+from app.models.organization import Organization, OrganizationInvitation, OrganizationRole
 from app.services.billing import aware, now_utc
 from app.services.google_imports import FILE_ID, SCOPES, authorize_url, token_request
 from app.services.integration_secrets import decrypt, digest, encrypt, opaque_token
+from app.services.resend_webhook import valid_resend_signature
 
 router = APIRouter(tags=["Google ingestion and email"])
-basic = HTTPBasic(auto_error=False)
 OAUTH_COOKIE = "aiin_google_oauth"
 CALLBACK_PATH = "/api/v1/integrations/google/callback"
 
@@ -40,6 +40,18 @@ def public_url():
     if parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}):
         raise HTTPException(503, "PUBLIC_APP_URL must use HTTPS outside local development.")
     return value
+
+
+def email_origin() -> str | None:
+    if settings.email_backend == "resend" and (not settings.resend_api_key or not settings.resend_from_email):
+        return None
+    try:
+        origin = public_url()
+        if settings.email_backend == "mailpit" and urlsplit(origin).hostname not in {"localhost", "127.0.0.1"}:
+            return None
+        return origin
+    except (HTTPException, ValueError):
+        return None
 
 
 @router.post("/organizations/{organization_id}/google/authorize")
@@ -143,21 +155,30 @@ def list_imports(organization_id: uuid.UUID, db: Database, user: CurrentUser):
                          .order_by(GoogleImport.created_at.desc()).limit(100))
     return {
         "connected": db.scalar(select(GoogleConnection.id).where(GoogleConnection.organization_id == organization_id)) is not None,
-        "imports": [{"id": item.id, "status": item.status, "error": item.error, "source": item.source_type} for item in imports],
+        "imports": [{"id": item.id, "status": item.status, "error": item.error, "source": item.source_type,
+                     "created_at": item.created_at, "total": len(item.mapping["roster"]) if "roster" in item.mapping else None}
+                    for item in imports],
     }
 
 
 @router.get("/organizations/{organization_id}/google/imports/{import_id}")
-def import_rows(organization_id: uuid.UUID, import_id: uuid.UUID, db: Database, user: CurrentUser):
+def import_rows(organization_id: uuid.UUID, import_id: uuid.UUID, db: Database, user: CurrentUser,
+                offset: int = Query(0, ge=0)):
     require_staff(db, organization_id, user.id, roles=ROSTER_READERS)
     job = db.scalar(select(GoogleImport).where(GoogleImport.id == import_id, GoogleImport.organization_id == organization_id))
     if job is None:
         raise HTTPException(404, "Import not found.")
-    rows = db.scalars(select(GoogleImportRow).where(GoogleImportRow.import_id == import_id)
-                      .order_by(GoogleImportRow.created_at.desc()).limit(250))
-    return {"status": job.status, "error": job.error, "rows": [
-        {"status": item.status, "reason": item.reason, "resume_version_id": item.resume_version_id} for item in rows
-    ]}
+    query = select(GoogleImportRow).where(GoogleImportRow.import_id == import_id)
+    counts = dict(db.execute(select(GoogleImportRow.status, func.count()).where(
+        GoogleImportRow.import_id == import_id,
+    ).group_by(GoogleImportRow.status)).all())
+    rows = db.scalars(query.order_by(GoogleImportRow.created_at, GoogleImportRow.id).offset(offset).limit(100))
+    roster = job.mapping.get("roster")
+    return {"status": job.status, "error": job.error, "processed": sum(counts.values()), "counts": counts,
+            "total": len(roster) if roster is not None else None, "rows": [{
+                "status": item.status, "reason": item.reason, "resume_version_id": item.resume_version_id,
+                "position": item.source_key, "email": roster[int(item.source_key) - 1]["fields"].get("email") if roster else None,
+            } for item in rows]}
 
 
 @router.post("/organizations/{organization_id}/google/imports/{import_id}/retry", status_code=202)
@@ -175,37 +196,72 @@ def retry_import(organization_id: uuid.UUID, import_id: uuid.UUID, db: Database,
     return {"status": job.status}
 
 
-@router.post("/webhooks/postmark")
-async def delivery_webhook(request: Request, db: Database, credentials: HTTPBasicCredentials | None = Depends(basic)):
-    secret = settings.postmark_webhook_secret
-    if credentials is None or not secret or credentials.username != "postmark" or not secrets.compare_digest(credentials.password.encode(), secret.encode()):
-        raise HTTPException(401, "Invalid email webhook credentials.")
-    if len(await request.body()) > 262_144:
-        raise HTTPException(413, "Webhook too large.")
-    try:
-        data = await request.json()
-        event = data.get("RecordType")
-    except (ValueError, AttributeError) as exc:
-        raise HTTPException(400, "Invalid email webhook.") from exc
-    statuses = {"Delivery": "delivered", "Bounce": "bounced", "SpamComplaint": "complained"}
-    if event not in statuses:
-        return {"status": "ignored"}
-    message_id = data.get("MessageID")
-    if not isinstance(message_id, str) or not message_id:
-        raise HTTPException(422, "Message ID is required.")
-    delivery = db.scalar(select(EmailDelivery).where(EmailDelivery.provider_message_id == message_id).with_for_update())
-    if delivery is None:
-        metadata = data.get("Metadata") or {}
+RESEND_EVENTS = {
+    "email.sent": "sent", "email.delivered": "delivered", "email.failed": "failed",
+    "email.bounced": "bounced", "email.complained": "complained", "email.suppressed": "failed",
+}
+DELIVERY_PROGRESS = {"sent": 1, "failed": 2, "delivered": 3, "bounced": 4, "complained": 5}
+DELIVERY_TAGS = {
+    "aiin_delivery": EmailDelivery,
+    "aiin_report_delivery": ReportEmail,
+    "aiin_statement_delivery": StatementEmail,
+    "aiin_onboarding_delivery": OrganizationInvitation,
+}
+
+
+def find_email_delivery(db, message_id, tags):
+    for tag, model in DELIVERY_TAGS.items():
+        value = tags.get(tag)
+        if not isinstance(value, str):
+            continue
+        record_id, generation = value.split("-", 1) if model is OrganizationInvitation and "-" in value else (value, None)
         try:
-            delivery_id = uuid.UUID(str(metadata.get("aiin_delivery")))
-        except (ValueError, AttributeError):
-            return {"status": "ignored"}
-        delivery = db.scalar(select(EmailDelivery).where(EmailDelivery.id == delivery_id).with_for_update())
+            delivery_id = uuid.UUID(record_id)
+        except ValueError:
+            return None
+        delivery = db.get(model, delivery_id, with_for_update=True)
         if delivery is None or delivery.provider_message_id not in {None, message_id}:
-            return {"status": "ignored"}
-        delivery.provider_message_id = message_id
-    if delivery.status not in {"bounced", "complained"}:
-        delivery.status = statuses[event]
-        delivery.encrypted_token = None
+            return None
+        if model is OrganizationInvitation and generation != delivery.token_digest[:16]:
+            return None
+        if delivery.provider_message_id is None and not delivery.claimed_at:
+            return None
+        return delivery
+    for model in DELIVERY_TAGS.values():
+        delivery = db.scalar(select(model).where(model.provider_message_id == message_id).with_for_update())
+        if delivery is not None:
+            return delivery
+    return None
+
+
+@router.post("/webhooks/resend")
+async def delivery_webhook(request: Request, db: Database):
+    raw = await request.body()
+    if len(raw) > 262_144:
+        raise HTTPException(413, "Webhook too large.")
+    secret = settings.resend_webhook_secret
+    if not secret or not valid_resend_signature(raw, request.headers, secret, now_utc()):
+        raise HTTPException(401, "Invalid email webhook signature.")
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid email webhook.") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
+        raise HTTPException(400, "Invalid email webhook.")
+    if not (status := RESEND_EVENTS.get(payload["type"])):
+        return {"status": "ignored"}
+    data = payload.get("data")
+    message_id = data.get("email_id") if isinstance(data, dict) else None
+    if not isinstance(message_id, str) or not 0 < len(message_id) <= 120:
+        raise HTTPException(422, "Message ID is required.")
+    tags = data.get("tags")
+    delivery = find_email_delivery(db, message_id, tags if isinstance(tags, dict) else {})
+    if delivery is None or delivery.status == "cancelled":
+        return {"status": "ignored"}
+    delivery.provider_message_id = message_id
+    if DELIVERY_PROGRESS[status] > DELIVERY_PROGRESS.get(delivery.status, 0):
+        delivery.status = status
+        if isinstance(delivery, (EmailDelivery, OrganizationInvitation)):
+            delivery.encrypted_token = None
     commit(db, "Delivery status could not be recorded.")
     return {"status": "received"}

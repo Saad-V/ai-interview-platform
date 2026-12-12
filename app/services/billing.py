@@ -5,15 +5,18 @@ from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select, union
 from sqlalchemy.orm import Session
 
 from app.core.enums import InterviewStatus
+from app.core.config import settings
 from app.models.campaign import CampaignAttempt
 from app.models.commerce import AttemptBilling, BillingPolicy, CreditEntry, CreditLot, Invoice, ProviderUsage
 from app.models.interview_session import InterviewSession
+from app.models.integrations import StatementEmail
 from app.models.organization import Organization
 from app.models.report import Report
+from app.models.scheduling import RoundCapacity
 
 BILLING_TZ = ZoneInfo("Asia/Kolkata")
 NANORUPEES_PER_PAISE = 10_000_000
@@ -86,11 +89,45 @@ def credit_lots(db: Session, organization_id: uuid.UUID, now: datetime):
     ).all()
 
 
-def reserve_attempt(db: Session, organization_id: uuid.UUID, session_id: uuid.UUID):
-    # The campaign attempt creator locks the organization before allocating.
+def payg_committed(db, organization_id, period):
+    held = db.scalar(select(func.coalesce(func.sum(AttemptBilling.hold_paise), 0)).where(
+        AttemptBilling.organization_id == organization_id, AttemptBilling.period == period,
+        AttemptBilling.state.in_(["reserved", "needs_review"]), AttemptBilling.mode == "payg",
+    ))
+    charged = db.scalar(select(func.coalesce(func.sum(AttemptBilling.charge_paise), 0)).where(
+        AttemptBilling.organization_id == organization_id, AttemptBilling.period == period,
+    ))
+    return held + charged + payg_round_holds(db, organization_id, period)
+
+
+def payg_round_holds(db, organization_id, period):
+    return db.scalar(select(func.coalesce(func.sum(RoundCapacity.remaining * RoundCapacity.hold_paise), 0)).where(
+        RoundCapacity.organization_id == organization_id, RoundCapacity.period == period,
+    ))
+
+
+def overdue_payg_invoice(db, policy, at=None):
+    if not policy or policy.mode != "payg" or policy.overdue_grace_days is None:
+        return False
+    cutoff = (at or now_utc()) - timedelta(days=policy.overdue_grace_days)
+    return db.scalar(select(Invoice.id).where(
+        Invoice.organization_id == policy.organization_id, Invoice.amount_paise > Invoice.paid_paise,
+        Invoice.created_at <= cutoff,
+    ).limit(1)) is not None
+
+
+def billing_policy(db, organization_id):
     policy = db.scalar(select(BillingPolicy).where(BillingPolicy.organization_id == organization_id))
     if policy is None or policy.suspended:
         raise HTTPException(402, "Campaign billing is inactive for this organization.")
+    if overdue_payg_invoice(db, policy):
+        raise HTTPException(402, "Pay the overdue invoice to resume PAYG interviews.")
+    return policy
+
+
+def reserve_attempt(db: Session, organization_id: uuid.UUID, session_id: uuid.UUID):
+    # The campaign attempt creator locks the organization before allocating.
+    policy = billing_policy(db, organization_id)
     cycle = current_period()
     billing = AttemptBilling(
         organization_id=organization_id, session_id=session_id, period=cycle, mode=policy.mode,
@@ -107,14 +144,7 @@ def reserve_attempt(db: Session, organization_id: uuid.UUID, session_id: uuid.UU
         billing.lot_id = lot.id
         db.add(CreditEntry(lot_id=lot.id, session_id=session_id, event_key=f"{session_id}:reserve", kind="reserve", delta=-1))
     else:
-        held = db.scalar(select(func.coalesce(func.sum(AttemptBilling.hold_paise), 0)).where(
-            AttemptBilling.organization_id == organization_id, AttemptBilling.period == cycle,
-            AttemptBilling.state.in_(["reserved", "needs_review"]), AttemptBilling.mode == "payg",
-        ))
-        charged = db.scalar(select(func.coalesce(func.sum(AttemptBilling.charge_paise), 0)).where(
-            AttemptBilling.organization_id == organization_id, AttemptBilling.period == cycle,
-        ))
-        if held + charged + policy.hold_paise > policy.monthly_limit_paise:
+        if payg_committed(db, organization_id, cycle) + policy.hold_paise > policy.monthly_limit_paise:
             raise HTTPException(402, "This interview would exceed the organization's monthly spending limit.")
     db.add(billing)
 
@@ -169,6 +199,49 @@ def reconcile_organization(db: Session, organization_id: uuid.UUID):
         settle_attempt(db, billing, attempt, session)
 
 
+def statement_credits(db, organization_id, period):
+    start, end = period_bounds(period)
+    activity = select(CreditLot.kind, CreditEntry.kind, func.sum(CreditEntry.delta)).join(
+        CreditEntry, CreditEntry.lot_id == CreditLot.id,
+    ).where(CreditLot.organization_id == organization_id, CreditEntry.created_at >= start, CreditEntry.created_at < end,
+            CreditEntry.kind.in_(["grant", "refund"])).group_by(CreditLot.kind, CreditEntry.kind)
+    amounts = {(lot, event): amount for lot, event, amount in db.execute(activity)}
+    at = min(now_utc(), end - timedelta(microseconds=1))
+    balances = db.execute(select(CreditLot.kind, func.coalesce(func.sum(CreditEntry.delta), 0)).outerjoin(
+        CreditEntry, and_(CreditEntry.lot_id == CreditLot.id, CreditEntry.created_at <= at),
+    ).where(CreditLot.organization_id == organization_id, CreditLot.starts_at <= at, CreditLot.expires_at > at)
+      .group_by(CreditLot.id, CreditLot.kind)).all()
+    return {kind: {
+        "purchased": amounts.get((kind, "grant"), 0),
+        "refunded": -amounts.get((kind, "refund"), 0),
+        "available": sum(max(balance, 0) for lot_kind, balance in balances if lot_kind == kind),
+    } for kind in ("subscription", "recharge")}
+
+
+def periods_ready_to_close(db):
+    def month(column):
+        if db.bind.dialect.name == "sqlite":
+            return func.strftime("%Y-%m", column, "+330 minutes")
+        return func.to_char(func.timezone(str(BILLING_TZ), column), "YYYY-MM")
+
+    activity = union(
+        select(AttemptBilling.organization_id, AttemptBilling.period).where(AttemptBilling.state == "settled"),
+        select(CreditLot.organization_id, month(CreditEntry.created_at).label("period"))
+        .join(CreditEntry, CreditEntry.lot_id == CreditLot.id).where(CreditEntry.kind.in_(["grant", "refund"])),
+        select(ProviderUsage.organization_id, month(ProviderUsage.created_at).label("period"))
+        .outerjoin(AttemptBilling, AttemptBilling.session_id == ProviderUsage.session_id)
+        .where(ProviderUsage.organization_id.is_not(None), AttemptBilling.id.is_(None)),
+    ).subquery()
+    return db.execute(select(activity.c.organization_id, activity.c.period).where(
+        activity.c.period < current_period(),
+        ~exists(select(Invoice.id).where(Invoice.organization_id == activity.c.organization_id, Invoice.period == activity.c.period)),
+        ~exists(select(AttemptBilling.id).where(
+            AttemptBilling.organization_id == activity.c.organization_id, AttemptBilling.period == activity.c.period,
+            AttemptBilling.state.in_(["reserved", "needs_review"]),
+        )),
+    ).order_by(activity.c.period, activity.c.organization_id).limit(50)).all()
+
+
 def build_invoice(db: Session, organization_id: uuid.UUID, period: str) -> Invoice:
     period_bounds(period)
     reconcile_organization(db, organization_id)
@@ -196,8 +269,12 @@ def build_invoice(db: Session, organization_id: uuid.UUID, period: str) -> Invoi
             "currency": "INR", "lines": lines, "provider_units": units,
             "credits_consumed": sum(item["mode"] == "credits" for item in lines),
             "billable_interviews": len(lines), "closed_at": now_utc().isoformat(),
+            "credits": statement_credits(db, organization_id, period),
+            "payg_interviews": sum(item["mode"] == "payg" for item in lines),
         },
     )
     db.add(invoice)
     db.flush()
+    if settings.billing_statement_email_enabled:
+        db.add(StatementEmail(invoice_id=invoice.id, due_at=now_utc()))
     return invoice

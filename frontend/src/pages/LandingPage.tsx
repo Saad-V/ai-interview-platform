@@ -1,5 +1,6 @@
 import { ArrowRight, Check } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
 
 const steps = [
   ['01', 'Bring your context', 'Add your resume and the Job Description you want to prepare for.'],
@@ -12,12 +13,13 @@ const features = [
   ['A considered pace', 'Take the time you need to build thoughtful, complete answers.'],
   ['Useful feedback', 'See strengths and concrete opportunities to improve, not just a score.'],
   ['Private by design', 'Your documents and practice sessions stay in your account.'],
-  ['Text Based', 'Respond naturally and review your answers as you go.'],
+  ['Voice interviews', 'Hear each question, answer out loud, and review your transcript.'],
   ['Ready when you are', 'Return to practice whenever a new opportunity comes along.'],
 ];
 
 export default function LandingPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   return (
     <main>
@@ -32,8 +34,8 @@ export default function LandingPage() {
             Get clear feedback, then walk in ready.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-6">
-            <button className="primary-action" onClick={() => navigate('/setup')} type="button">
-              Start an interview <ArrowRight size={17} />
+            <button className="primary-action" onClick={() => navigate(user ? '/workspaces' : '/login')} type="button">
+              {user ? 'Open workspaces' : 'Sign in'} <ArrowRight size={17} />
             </button>
             <Link className="text-link" to="/sample-report">See a sample report</Link>
           </div>

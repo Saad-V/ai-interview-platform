@@ -1,8 +1,10 @@
+import base64
 import hashlib
 import hmac
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import fitz
@@ -18,9 +20,10 @@ from app.models.campaign import CampaignAttempt, Invitation, ResumeVersion
 from app.models.commerce import AttemptBilling, CreditEntry, Invoice, ProviderUsage
 from app.models.integrations import EmailDelivery, GoogleConnection
 from app.models.interview_session import InterviewSession
+from app.models.organization import OrganizationInvitation, OrganizationMembership, OrganizationStudent
 from app.models.report import Report
 from app.models.user import User
-from app.services.billing import reconcile_organization
+from app.services.billing import now_utc, reconcile_organization
 from app.services.integration_secrets import decrypt, encrypt
 from app.services.google_imports import SCOPES
 from app.services.usage_meter import UsageScope, record_provider_usage, track_usage
@@ -62,6 +65,29 @@ def signed_event(request, name, entity, *, event_id=None, valid=True):
     )
 
 
+RESEND_TEST_SECRET = b"fixture-resend-signing-secret"
+
+
+def resend_event(request, event, message_id, *, tags=None, stale=False, tampered=False):
+    data = {"email_id": message_id}
+    if tags:
+        data["tags"] = {tag["name"]: tag["value"] for tag in tags}
+    body = json.dumps({"type": event, "data": data}).encode()
+    event_id = f"msg_{uuid.uuid4().hex}"
+    timestamp = str(int(now_utc().timestamp()) - (360 if stale else 0))
+    signature = base64.b64encode(hmac.digest(
+        RESEND_TEST_SECRET, f"{event_id}.{timestamp}.".encode() + body, "sha256",
+    )).decode()
+    return request("POST", "/webhooks/resend", None, content=body + (b" " if tampered else b""), headers={
+        "svix-id": event_id, "svix-timestamp": timestamp, "svix-signature": f"v1,{signature}",
+        "Content-Type": "application/json",
+    })
+
+
+def set_resend_signing_secret(monkeypatch):
+    monkeypatch.setattr(settings, "resend_webhook_secret", "whsec_" + base64.b64encode(RESEND_TEST_SECRET).decode())
+
+
 def configure_policy(request, organization_id, **fields):
     response = request("PUT", f"/platform/billing/organizations/{organization_id}/policy", "platform", json=fields)
     assert response.status_code == 200, response.text
@@ -99,6 +125,154 @@ def make_campaign(request, ids, a, engine, *, student="student_a"):
     return base, token
 
 
+def test_campaign_detail_and_grouped_participant_data_stay_in_the_organization(commerce):
+    request, ids, a, b, engine = commerce
+    base, _ = make_campaign(request, ids, a, engine)
+    with Session(engine) as db:
+        membership = db.scalar(select(OrganizationMembership).where(
+            OrganizationMembership.organization_id == uuid.UUID(a),
+            OrganizationMembership.user_id == ids["student_a"],
+        ))
+        membership.display_name = "Anika Rao"
+        membership.student_number = "CS001"
+        membership.department = "Computer Science"
+        membership.semester = 3
+        membership.year_of_study = 2
+        db.commit()
+
+    assert request("GET", base, "viewer").json()["name"] == "Placement round"
+    assert request("GET", base.replace(a, b, 1), "owner_b").status_code == 404
+    roster_url = f"/organizations/{a}/campaign-students"
+    student = {
+        "id": str(ids["student_a"]), "name": "Anika Rao", "number": "CS001", "email": "student_a@example.com",
+        "branch": "Computer Science", "semester": 3, "year": 2,
+    }
+    response = request("GET", roster_url, "interviewer")
+    assert response.status_code == 200, response.text
+    assert student in response.json()
+    assert {person["id"] for person in response.json()} == {str(ids[name]) for name in ("student_a", "other_student_a")}
+    assert request("GET", roster_url, "viewer").status_code == 403
+    assert request("GET", roster_url, "owner_b").status_code == 404
+
+    invitation_url = base + "/invitations"
+    response = request("POST", invitation_url, "owner_a", json={
+        "student_ids": [str(ids["student_a"]), str(ids["other_student_a"])],
+    })
+    assert response.status_code == 201, response.text
+    assert response.json() == {"queued": 1, "already_exists": 1}
+
+    with Session(engine) as db:
+        membership = db.scalar(select(OrganizationMembership).where(
+            OrganizationMembership.organization_id == uuid.UUID(a),
+            OrganizationMembership.user_id == ids["student_a"],
+        ))
+        membership.active = False
+        db.commit()
+    assert [person["id"] for person in request("GET", roster_url, "owner_a").json()] == [str(ids["other_student_a"])]
+    roster = {row["student_id"]: row for row in request("GET", invitation_url, "owner_a").json()}
+    assert roster[student["id"]]["student"] == student
+    assert roster[student["id"]]["enrolled"] is False
+    assert roster[str(ids["other_student_a"])]["enrolled"] is True
+
+
+def test_email_onboarding_links_staff_and_unregistered_student_without_account_ids(commerce, monkeypatch):
+    request, ids, a, b, engine = commerce
+    team = f"/organizations/{a}/team"
+    signup = "/auth/invitations"
+    target = "placement@example.com"
+
+    def token_for(email):
+        with Session(engine) as db:
+            invitation = db.scalar(select(OrganizationInvitation).where(
+                OrganizationInvitation.email == email, OrganizationInvitation.revoked_at.is_(None),
+            ))
+            return decrypt(invitation.encrypted_token)
+
+    assert request("POST", team + "/invitations", "administrator", json={
+        "email": target, "role": "administrator",
+    }).status_code == 403
+    response = request("POST", team + "/invitations", "owner_a", json={"email": target, "role": "coordinator"})
+    assert response.status_code == 201, response.text
+    invite_id = response.json()["id"]
+    assert request("POST", f"/organizations/{b}/team/invitations/{invite_id}/revoke", "owner_b").status_code == 404
+    original = token_for(target)
+    with Session(engine) as db:
+        db.get(OrganizationInvitation, uuid.UUID(invite_id)).expires_at = now_utc() - timedelta(seconds=1)
+        db.commit()
+    assert request("POST", signup + "/preview", None, json={"token": original}).status_code == 404
+    assert request("POST", team + f"/invitations/{invite_id}/resend", "owner_a").status_code == 200
+    staff_token = token_for(target)
+    assert staff_token != original
+    assert request("POST", signup + "/accept", "owner_b", json={"token": staff_token}).status_code == 403
+
+    monkeypatch.setattr(settings, "resend_api_key", "fixture-email")
+    monkeypatch.setattr(settings, "resend_from_email", "invitations@example.com")
+    monkeypatch.setattr(settings, "public_app_url", "https://aiin.example.com")
+    set_resend_signing_secret(monkeypatch)
+    sends = []
+
+    def send(_url, **options):
+        sends.append(options["json"])
+        message_id = f"onboarding-{len(sends)}"
+        if len(sends) == 1:
+            tag, = sends[0]["tags"]
+            stale_tag = {**tag, "value": tag["value"].split("-")[0] + "-old_generation"}
+            assert resend_event(request, "email.bounced", "old-mail", tags=[stale_tag]).json() == {"status": "ignored"}
+            assert resend_event(request, "email.delivered", message_id, tags=[tag]).json() == {"status": "received"}
+        return httpx.Response(200, json={"id": message_id})
+
+    monkeypatch.setattr(organization_worker.httpx, "post", send)
+    assert organization_worker.process_onboarding_email() and not organization_worker.process_onboarding_email()
+    assert sends[0]["to"] == target
+    assert f"https://aiin.example.com/accept-invitation#{staff_token}" in sends[0]["text"]
+    with Session(engine) as db:
+        assert db.get(OrganizationInvitation, uuid.UUID(invite_id)).status == "delivered"
+    assert request("POST", signup + "/accept", None, json={"token": staff_token, "password": "staff-fixture-password"}).status_code == 200
+    assert request("POST", signup + "/accept", None, json={"token": staff_token, "password": "staff-fixture-password"}).status_code == 404
+    assert request("GET", team, "owner_a").json()["invitations"][0]["state"] == "accepted"
+
+    response = request("POST", team + "/invitations", "owner_a", json={"email": "owner_b@example.com", "role": "viewer"})
+    assert response.status_code == 201, response.text
+    assert request("POST", signup + "/accept", None, json={
+        "token": token_for("owner_b@example.com"), "password": "attempted-password",
+    }).status_code == 409
+    assert request("POST", signup + "/accept", "owner_b", json={"token": token_for("owner_b@example.com")}).status_code == 200
+    assert {org["role"] for org in request("GET", "/workspaces", "owner_b").json()["organizations"]} == {"owner", "viewer"}
+
+    revoked = request("POST", team + "/invitations", "owner_a", json={"email": "revoked@example.com", "role": "viewer"}).json()
+    revoked_token = token_for("revoked@example.com")
+    assert request("POST", team + f"/invitations/{revoked['id']}/revoke", "owner_a").status_code == 200
+    assert request("POST", signup + "/accept", None, json={"token": revoked_token, "password": "never-accepted"}).status_code == 404
+
+    email = "unregistered@example.com"
+    roster = f"/organizations/{a}/students"
+    record = request("POST", roster, "owner_a", json={
+        "email": email, "display_name": "Unregistered Student", "student_number": "CS201", "department": "Computing",
+        "semester": 3, "graduation_year": 2028,
+    })
+    assert record.status_code == 201, record.text
+    student = record.json()
+    assert student["user_id"] is None
+    assert request("GET", roster, "coordinator", params={"q": email}).json()["items"] == [student]
+    assert request("GET", f"/organizations/{b}/students/{student['id']}", "owner_b").status_code == 404
+    with Session(engine) as db:
+        assert db.scalar(select(User.id).where(User.email == email)) is None
+
+    base, _ = make_campaign(request, ids, a, engine)
+    result = request("POST", base + "/invitations", "owner_a", json={"student_ids": [student["id"]]})
+    assert result.json() == {"queued": 1, "already_exists": 0}
+    interview_token = token_for(email)
+    result = request("POST", signup + "/accept", None, json={"token": interview_token, "password": "student-fixture-password"})
+    assert result.status_code == 200, result.text
+    assert result.json()["destination"] == "/invite"
+    ids["new_candidate"] = uuid.UUID(result.json()["user"]["id"])
+    accepted = request("POST", "/student/invitations/open", "new_candidate", json={"token": interview_token})
+    assert accepted.status_code == 200 and accepted.json()["organization_id"] == a
+    assert request("POST", "/student/invitations/open", "student_a", json={"token": interview_token}).status_code == 404
+    with Session(engine) as db:
+        assert db.get(OrganizationStudent, uuid.UUID(student["id"])).user_id == ids["new_candidate"]
+
+
 def test_paid_credits_invites_versions_and_refund(commerce, monkeypatch):
     request, ids, a, b, engine = commerce
     configure_policy(request, a, mode="credits")
@@ -132,6 +306,8 @@ def test_paid_credits_invites_versions_and_refund(commerce, monkeypatch):
     base, token = make_campaign(request, ids, a, engine)
     assert request("POST", "/student/invitations/open", "student_b", json={"token": token}).status_code == 404
     assert request("POST", "/student/invitations/open", "student_a", json={"token": token}).status_code == 200
+    billing = request("GET", f"/organizations/{a}/billing", "owner_a").json()
+    assert (billing["credits_available"], billing["credits_consumed"], billing["credits_held_for_attempts"]) == (2, 0, 0)
     assert request("GET", base + "/invitations", "owner_b").status_code == 404
     starter = {"token": token, "resume_version_id": foreign["id"], "request_id": str(uuid.uuid4()), "consent": True}
     assert request("POST", "/student/invitations/start", "student_a", json=starter).status_code == 404
@@ -310,7 +486,7 @@ def test_two_starts_cannot_reserve_the_same_payg_headroom(commerce):
     assert sorted(statuses) == [200, 402]
 
 
-def test_google_oauth_browser_binding_and_postmark_tracking(commerce, monkeypatch):
+def test_google_oauth_browser_binding_and_resend_tracking(commerce, monkeypatch):
     request, ids, a, _, engine = commerce
     monkeypatch.setattr(settings, "public_app_url", "http://localhost:5173")
     monkeypatch.setattr(settings, "google_client_id", "fixture-client")
@@ -330,26 +506,27 @@ def test_google_oauth_browser_binding_and_postmark_tracking(commerce, monkeypatc
     assert request("GET", callback, "owner_a", follow_redirects=False).status_code == 400
 
     base, token = make_campaign(request, ids, a, engine)
-    monkeypatch.setattr(settings, "postmark_server_token", "fixture-token")
-    monkeypatch.setattr(settings, "postmark_from_email", "sender@example.com")
-    monkeypatch.setattr(settings, "postmark_webhook_secret", "fixture-basic")
+    monkeypatch.setattr(settings, "resend_api_key", "fixture-token")
+    monkeypatch.setattr(settings, "resend_from_email", "sender@example.com")
+    set_resend_signing_secret(monkeypatch)
     sent = []
 
     def send(url, **kwargs):
-        assert url == "https://api.postmarkapp.com/email"
+        assert url == "https://api.resend.com/emails"
+        assert kwargs["headers"]["Authorization"] == "Bearer fixture-token"
+        assert kwargs["headers"]["Idempotency-Key"].startswith("aiin/invitation/")
         sent.append(kwargs["json"])
-        return httpx.Response(200, json={"MessageID": "message-fixture"})
+        return httpx.Response(200, json={"id": "message-fixture"})
 
     monkeypatch.setattr(organization_worker.httpx, "post", send)
     assert organization_worker.process_email()
     assert not organization_worker.process_email()
-    assert len(sent) == 1 and f"/invite#{token}" in sent[0]["TextBody"]
-    payload = {"RecordType": "Delivery", "MessageID": "message-fixture"}
-    assert request("POST", "/webhooks/postmark", "student_a", json=payload).status_code == 401
-    import base64
-    credentials = base64.b64encode(b"postmark:fixture-basic").decode()
+    assert len(sent) == 1 and f"/invite#{token}" in sent[0]["text"]
+    assert resend_event(request, "email.delivered", "message-fixture", tampered=True).status_code == 401
+    assert resend_event(request, "email.delivered", "message-fixture", stale=True).status_code == 401
     for _ in range(2):
-        assert request("POST", "/webhooks/postmark", "student_a", json=payload, headers={
-            "Authorization": f"Basic {credentials}",
-        }).status_code == 200
+        assert resend_event(request, "email.delivered", "message-fixture").status_code == 200
     assert request("GET", base + "/invitations", "owner_a").json()[0]["delivery"] == "delivered"
+    assert resend_event(request, "email.complained", "message-fixture", tags=sent[0]["tags"]).status_code == 200
+    assert resend_event(request, "email.sent", "message-fixture", tags=sent[0]["tags"]).status_code == 200
+    assert request("GET", base + "/invitations", "owner_a").json()[0]["delivery"] == "complained"

@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { ActionError, Metrics } from './WorkspaceLayout';
-import { buttonClass, downloadDocument, fieldClass, useWorkspaceContext, type Organization } from '../../services/workspace';
+import { buttonClass, downloadDocument, errorMessage, fieldClass, useWorkspaceContext, validationIssues, type Organization } from '../../services/workspace';
 
 type PlatformStats = {
   organizations: number;
@@ -14,107 +14,253 @@ type PlatformStats = {
   completed_interviews: number;
 };
 
+const fieldsInOrder = ['name', 'kind'] as const;
+type OrganizationField = typeof fieldsInOrder[number];
+type FieldErrors = Partial<Record<OrganizationField, string>>;
+
 export default function PlatformPage() {
-  const { user_id, platform_admin } = useWorkspaceContext();
+  const { user_id, platform_admin, organizations: myWorkspaces } = useWorkspaceContext();
   const client = useQueryClient();
   const queryKey = ['platform-organizations', user_id];
   const statisticsKey = ['platform-dashboard', user_id];
+  const [view, setView] = useState<'current' | 'deleted'>('current');
+  const [search, setSearch] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<Organization | null>(null);
   const [editing, setEditing] = useState<Organization | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [formError, setFormError] = useState('');
+  const [notice, setNotice] = useState('');
+  const formRef = useRef<HTMLFormElement>(null);
   const organizations = useQuery({
     queryKey, enabled: platform_admin,
-    queryFn: async ({ signal }) => (await api.get<Organization[]>('/platform/organizations', { signal })).data,
+    queryFn: async ({ signal }) => (await api.get<Organization[]>('/platform/organizations', { signal, params: { include_deleted: true } })).data,
   });
   const stats = useQuery({
     queryKey: statisticsKey, enabled: platform_admin,
     queryFn: async ({ signal }) => (await api.get<PlatformStats>('/platform/dashboard', { signal })).data,
   });
+  async function refreshDirectory() {
+    await Promise.all([
+      client.invalidateQueries({ queryKey }),
+      client.invalidateQueries({ queryKey: statisticsKey }),
+      client.invalidateQueries({ queryKey: ['workspace-access', user_id] }),
+    ]);
+  }
+
   const save = useMutation({
-    mutationFn: async ({ id, fields }: { id?: string; fields: Record<string, unknown> }) => {
-      if (id) await api.patch(`/platform/organizations/${id}`, fields);
-      else await api.post('/platform/organizations', fields);
+    mutationFn: ({ id, fields }: { id: string; fields: Record<string, unknown> }) =>
+      api.patch<Organization>(`/platform/organizations/${id}`, fields),
+    onSuccess: refreshDirectory,
+  });
+  const lifecycle = useMutation({
+    mutationFn: async ({ organization, action }: { organization: Organization; action: 'delete' | 'restore' | 'activate' }) => {
+      const endpoint = `/platform/organizations/${organization.id}`;
+      if (action === 'delete') await api.delete(endpoint);
+      if (action === 'restore') await api.post(`${endpoint}/restore`);
+      if (action === 'activate') await api.patch(endpoint, { active: true });
     },
-    onSuccess: async () => {
-      setEditing(null);
-      await client.invalidateQueries({ queryKey });
-      await client.invalidateQueries({ queryKey: statisticsKey });
-      await client.invalidateQueries({ queryKey: ['workspace-access', user_id] });
+    onSuccess: async (_, { organization, action }) => {
+      setConfirmDelete(null);
+      if (editing?.id === organization.id) {
+        setEditing(null);
+      }
+      if (action === 'restore') setView('current');
+      const result = action === 'delete' ? 'moved to Deleted' : action === 'restore' ? 'restored as suspended' : 'activated';
+      setNotice(`${organization.name} ${result}.`);
+      await refreshDirectory();
     },
   });
   const support = useMutation({
     mutationFn: (grant: string) => downloadDocument(`/platform/resume-support/${encodeURIComponent(grant)}`, 'support-resume'),
   });
 
+  function showErrors(errors: FieldErrors, message = '') {
+    setFieldErrors(errors);
+    setFormError(message);
+    const first = fieldsInOrder.find((field) => errors[field]);
+    if (first) {
+      requestAnimationFrame(() => {
+        const input = formRef.current?.elements.namedItem(first);
+        if (input instanceof HTMLElement) input.focus();
+      });
+    }
+  }
+
+  function clearField(field: OrganizationField) {
+    if (fieldErrors[field]) setFieldErrors((previous) => ({ ...previous, [field]: undefined }));
+    if (notice) setNotice('');
+  }
+
+  function fieldProps(name: OrganizationField, hint?: string) {
+    return {
+      id: `organization-${name}`, name,
+      className: `${fieldClass} mt-1 ${fieldErrors[name] ? 'border-red-700' : ''}`,
+      'aria-invalid': fieldErrors[name] ? true : undefined,
+      'aria-describedby': fieldErrors[name] ? `organization-${name}-error` : hint,
+      onChange: () => clearField(name),
+    };
+  }
+
+  function feedback(field: OrganizationField, hint?: string) {
+    const error = fieldErrors[field];
+    if (!error && !hint) return null;
+    return <p id={`organization-${field}-${error ? 'error' : 'hint'}`}
+      className={`mt-1 text-sm ${error ? 'font-medium text-red-700' : 'text-text-secondary'}`}>{error ?? hint}</p>;
+  }
+
+  function openForm(organization: Organization) {
+    showErrors({});
+    setNotice('');
+    setConfirmDelete(null);
+    setEditing(organization);
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ block: 'start' });
+      document.getElementById('organization-name')?.focus({ preventScroll: true });
+    });
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const fields = { name: data.get('name'), kind: data.get('kind') };
-    if (editing) save.mutate({ id: editing.id, fields: {
-      ...fields, active: data.has('active'), practice_enabled: data.has('practice_enabled'),
-    } });
-    else save.mutate({ fields: { ...fields, slug: data.get('slug'), owner_user_id: data.get('owner') } }, {
-      onSuccess: () => form.reset(),
+    if (!editing) return;
+    const data = new FormData(event.currentTarget);
+    const name = String(data.get('name') ?? '').trim();
+    setNotice('');
+    if (!name || name.length > 160) {
+      showErrors({ name: 'Enter an organization name of 1–160 characters.' });
+      return;
+    }
+    showErrors({});
+    save.mutate({
+      id: editing.id,
+      fields: { name, kind: data.get('kind'), active: data.has('active') },
+    }, {
+      onSuccess: () => {
+        setEditing(null);
+        setNotice(`${name} updated.`);
+      },
+      onError: (error) => {
+        const fieldMessages: FieldErrors = {};
+        const otherMessages = [];
+        for (const issue of validationIssues(error)) {
+          const field = fieldsInOrder.find((name) => name === issue.field);
+          if (field) fieldMessages[field] = issue.message;
+          else otherMessages.push(issue.message);
+        }
+        showErrors(fieldMessages, Object.keys(fieldMessages).length ? otherMessages.join(' ') : errorMessage(error));
+      },
     });
   }
 
   if (!platform_admin) return <h1 className="editorial text-4xl">Platform access required</h1>;
+
+  const directory = organizations.data ?? [];
+  const visible = directory.filter((organization) => Boolean(organization.deleted_at) === (view === 'deleted')
+    && `${organization.name} ${organization.slug}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const workspaceIds = new Set(myWorkspaces.filter((workspace) => workspace.role !== 'student').map(({ id }) => id));
+  const changing = save.isPending || lifecycle.isPending;
   return (
-    <div className="space-y-8">
-      <h1 className="editorial text-4xl">Platform administration</h1>
-      <Link className="text-link" to="/platform/billing">Commercial settings</Link>
-      <ActionError error={stats.error} />
-      {stats.data && <Metrics values={{
-        Organizations: stats.data.organizations, 'Active organizations': stats.data.active_organizations,
-        'Enrolled students': stats.data.total_students, 'Completed interviews': stats.data.completed_interviews,
-      }} />}
-      <section className="card p-6">
-        <h2 className="text-xl font-semibold">Organizations</h2>
+    <div className="space-y-7">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="editorial text-4xl sm:text-5xl">Platform organizations</h1>
+          <p className="mt-2 text-sm text-text-secondary">Review registered workspaces and manage their availability.</p>
+        </div>
+        <Link className="text-link text-sm" to="/platform/accounts">View account directory</Link>
+      </header>
+      {notice && <p className="rounded-lg border border-border bg-surface p-4 text-sm font-semibold" role="status">{notice}</p>}
+      {editing && <form ref={formRef} className="card scroll-mt-28 p-6" onSubmit={submit} noValidate>
+        <fieldset className="grid gap-x-6 gap-y-5 sm:grid-cols-2" disabled={save.isPending} key={editing.id}>
+          <legend className="mb-4 text-xl font-semibold">Edit {editing.name}</legend>
+          <div>
+            <label className="text-sm font-medium" htmlFor="organization-name">Organization name</label>
+            <input {...fieldProps('name')} defaultValue={editing.name} maxLength={160} required />
+            {feedback('name')}
+          </div>
+          <div>
+            <label className="text-sm font-medium" htmlFor="organization-kind">Organization type</label>
+            <select {...fieldProps('kind')} defaultValue={editing.kind}>
+              <option value="academic">Academic institution</option><option value="company">Company</option>
+              <option value="training">Training institution</option>
+            </select>
+            {feedback('kind')}
+          </div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="active" defaultChecked={editing.active} /> Active</label>
+          {formError && <p className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 sm:col-span-2" role="alert">{formError}</p>}
+          <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
+            <button className={buttonClass}>{save.isPending ? 'Saving…' : 'Save changes'}</button>
+            <button className="text-link text-sm" type="button" onClick={() => { setEditing(null); showErrors({}); }}>Cancel</button>
+          </div>
+        </fieldset>
+      </form>}
+      <section className="card space-y-4 p-5 sm:p-6" aria-labelledby="organization-directory">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <h2 id="organization-directory" className="text-xl font-semibold">Organizations</h2>
+          <div className="flex flex-wrap gap-2" aria-label="Filter organizations">
+            {(['current', 'deleted'] as const).map((value) => <button key={value} type="button" disabled={changing}
+              aria-pressed={view === value}
+              className={`rounded-md border border-border px-3 py-1.5 text-sm ${view === value ? 'bg-primary text-white' : 'bg-background'}`}
+              onClick={() => { setView(value); setConfirmDelete(null); lifecycle.reset(); }}>
+              {value === 'current' ? 'Current' : 'Deleted'}
+            </button>)}
+          </div>
+        </div>
+        <label className="block max-w-sm text-sm font-medium">Search organizations
+          <input className={`${fieldClass} mt-1`} type="search" placeholder="Name or workspace slug"
+            value={search} onChange={(event) => setSearch(event.target.value)} />
+        </label>
+        {view === 'deleted' && <p className="text-sm text-text-secondary">Deleted workspaces are hidden from members. Restore one here to make it available for reactivation.</p>}
         {organizations.isPending && <p role="status">Loading organizations…</p>}
-        <ActionError error={organizations.error} />
-        {organizations.data?.length === 0 && <p className="mt-3 text-text-secondary">No organizations yet.</p>}
-        <ul className="mt-3 divide-y divide-border">
-          {organizations.data?.map((org) => (
-            <li className="flex flex-wrap items-center justify-between gap-2 py-3" key={org.id}>
-              <div>
-                <p>{org.name}</p>
-                <p className="text-sm text-text-secondary">{org.slug} · {org.active ? 'Active' : 'Suspended'}</p>
+        <ActionError error={organizations.error ?? lifecycle.error} />
+        {organizations.isSuccess && visible.length === 0 && <p className="text-sm text-text-secondary">
+          {search.trim() ? 'No organizations match your search.' : view === 'deleted' ? 'No deleted organizations.' : 'No current organizations. Organizations appear here after self-service signup.'}
+        </p>}
+        <ul className="divide-y divide-border">
+          {visible.map((org) => <li className="py-4" key={org.id}>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="break-words font-medium">{org.name}</p>
+                <p className="break-words text-sm text-text-secondary">{org.slug} · {org.deleted_at ? 'Deleted' : org.active ? 'Active' : 'Suspended'}</p>
               </div>
-              <button className="text-link text-sm" type="button" onClick={() => setEditing(org)}>Edit {org.name}</button>
-            </li>
-          ))}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+                {org.deleted_at
+                  ? <button className="text-link" type="button" disabled={changing} onClick={() => lifecycle.mutate({ organization: org, action: 'restore' })}>Restore</button>
+                  : <>
+                    {org.active && workspaceIds.has(org.id) && <Link className="text-link" to={`/organization/${org.slug}`}>Open workspace</Link>}
+                    {!org.active && <button className="text-link" type="button" disabled={changing} onClick={() => lifecycle.mutate({ organization: org, action: 'activate' })}>Activate</button>}
+                    <button className="text-link" type="button" disabled={changing} aria-label={`Edit ${org.name}`} onClick={() => openForm(org)}>Edit</button>
+                    <button className="text-link text-red-800" type="button" disabled={changing} aria-label={`Delete ${org.name}`}
+                      onClick={() => { lifecycle.reset(); setConfirmDelete(org); }}>Delete</button>
+                  </>}
+              </div>
+            </div>
+            {confirmDelete?.id === org.id && <div className="mt-3 space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm" role="group" aria-label={`Delete ${org.name}`}>
+              <p>Move <strong>{org.name}</strong> to Deleted? Members will lose workspace access. Interviews, billing, and membership history will be kept.</p>
+              <div className="flex flex-wrap items-center gap-4">
+                <button className="rounded-md bg-red-800 px-3 py-2 font-medium text-white disabled:opacity-50" type="button"
+                  disabled={changing} onClick={() => lifecycle.mutate({ organization: org, action: 'delete' })}>Delete organization</button>
+                <button className="text-link" type="button" disabled={lifecycle.isPending} onClick={() => setConfirmDelete(null)}>Cancel deletion</button>
+              </div>
+            </div>}
+          </li>)}
         </ul>
       </section>
-      <form className="card grid gap-4 p-6 sm:grid-cols-2" key={editing?.id ?? 'new'} onSubmit={submit}>
-        <h2 className="text-xl font-semibold sm:col-span-2">{editing ? `Edit ${editing.name}` : 'Register an organization'}</h2>
-        <label>Name<input className={fieldClass} name="name" defaultValue={editing?.name} maxLength={160} required /></label>
-        <label>Organization type
-          <select className={fieldClass} name="kind" defaultValue={editing?.kind ?? 'academic'}>
-            <option value="academic">Academic institution</option><option value="company">Company</option>
-            <option value="training">Training institution</option>
-          </select>
-        </label>
-        {editing ? <>
-          <label><input type="checkbox" name="active" defaultChecked={editing.active} /> Active</label>
-          <label><input type="checkbox" name="practice_enabled" defaultChecked={editing.practice_enabled} /> Enable student practice</label>
-        </> : <>
-          <label>Workspace slug<input className={fieldClass} name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" minLength={2} maxLength={80} required /></label>
-          <label>Owner account ID<input className={fieldClass} name="owner" required /></label>
-        </>}
-        <div className="flex items-center gap-4">
-          <button className={buttonClass} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save organization'}</button>
-          {editing && <button className="text-link text-sm" type="button" onClick={() => setEditing(null)}>Cancel</button>}
-        </div>
-        <ActionError error={save.error} />
-      </form>
-      <form className="card max-w-xl space-y-3 p-6" onSubmit={(event) => {
-        event.preventDefault();
-        support.mutate(String(new FormData(event.currentTarget).get('grant')).trim());
-      }}>
-        <h2 className="text-xl font-semibold">Approved resume support</h2>
-        <label>Support grant ID<input className={fieldClass} name="grant" required /></label>
-        <button className={buttonClass} disabled={support.isPending}>Download approved resume</button>
-        <ActionError error={support.error} />
-      </form>
+      <details className="card space-y-4 p-5 sm:p-6">
+        <summary className="cursor-pointer font-semibold">Platform statistics and support</summary>
+        <ActionError error={stats.error} />
+        {stats.data && <Metrics values={{
+          'Current organizations': stats.data.organizations, 'Active organizations': stats.data.active_organizations,
+          'Historical student enrollments': stats.data.total_students, 'Completed interviews': stats.data.completed_interviews,
+        }} />}
+        <form className="max-w-xl space-y-3 border-t border-border pt-4" onSubmit={(event) => {
+          event.preventDefault();
+          support.mutate(String(new FormData(event.currentTarget).get('grant')).trim());
+        }}>
+          <h2 className="text-xl font-semibold">Approved resume support</h2>
+          <label>Support grant ID<input className={fieldClass} name="grant" required /></label>
+          <button className={buttonClass} disabled={support.isPending}>Download approved resume</button>
+          <ActionError error={support.error} />
+        </form>
+      </details>
     </div>
   );
 }
