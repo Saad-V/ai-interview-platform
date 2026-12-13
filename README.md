@@ -1,18 +1,27 @@
-# AiiN — AI-Powered Mock Interview Platform
+# AiiN — AI interviews for engineering students
 
-AiiN turns a resume and a job description into a tailored mock interview. Sarvam generates interview questions and rubric judgments. The application verifies transcript evidence, calculates scores, and produces a preparation roadmap.
+AiiN helps colleges run voice interviews across engineering disciplines. Organizations create interview programs, invite students and review results. Students join through a private link, answer aloud and receive a report link by email once evaluation finishes.
 
-**Stack:** FastAPI · PostgreSQL (Neon) · SQLAlchemy · Sarvam · React
+[Local setup](#getting-started) · [Organization workspaces](#organization-workspaces) · [Interview flow](#how-it-works) · [Scoring](#difficulty-question-count-and-scoring-contract) · [API](#api-overview)
 
----
+## How AiiN selects engineering questions
 
-## Why This Project
+The program’s target role, job description and assessment focus guide the interview. For broad roles, AiiN also uses the student’s roster branch, résumé specialization and project experience. A mechanical engineering student applying for a software role can therefore receive software questions. A degree alone does not establish a skill.
 
-Most "AI interview" tools ask generic questions. AiiN builds the interview *from the actual resume and job description* — every question is grounded in the candidate's real background and the role's real requirements, and every evaluation accounts for how the answer was given (including tolerating speech-to-text transcription artifacts, e.g. "UART" transcribed as "you are tea," so candidates aren't penalized for STT noise).
+| Example program | Example spoken question |
+|---|---|
+| Mechanical design | How did you check the stiffness of the lighter bracket? |
+| Electronics and communication | Where in the signal path did you first observe the noise? |
+| Civil engineering | Which survey finding changed your proposed alignment? |
+| Electrical engineering | How would you measure the motor’s efficiency under load? |
+| Chemical engineering | How would you check the material balance across the separator? |
+| Software engineering | How did you measure the change in latency? |
+
+These examples illustrate the format. Programs can cover other disciplines and interdisciplinary roles. The interview plan stores the role and assessment focus so follow-ups, evaluation and reporting can refer to the same target. Changes to a program apply to newly generated plans.
 
 ## Organization workspaces
 
-Apply `alembic upgrade head` against an isolated database before deploying revision `f21ac68d307e`. The migration preserves existing interviews in personal scope. Once you provision any workspace or platform administrator, roll back application releases with the additive schema in place and use a forward migration for schema fixes.
+Apply `python -m alembic upgrade head` to the intended database before starting the services. Once you provision any workspace or platform administrator, roll back application releases with the additive schema in place and use a forward migration for schema fixes.
 
 1. Choose **Register an organization** and enter the institution’s details. The owner opens the verification email and sets a password. The organization and owner membership are created together, then the owner lands on the setup checklist.
 2. In **Team**, invite staff by email and choose a role. The recipient signs in with their existing account or sets up an account from the invitation.
@@ -70,7 +79,7 @@ Generate the deployment's Fernet key once with `python -c "from cryptography.fer
 
 1. In **Platform administration → Plans and pricing**, create and publish monthly, six-month, and annual subscriptions or credit recharges. In **Billing**, configure organization policies and provider rates. Set the Inworld rate in INR per 1,000 characters before use. Without a rate, usage is recorded as unpriced. Organization owners buy plans and manually renew through **Billing and usage**. Recharges have a separate expiry.
 2. In **Organization → Resume ingestion**, start a Google import or upload for an enrolled student. Imports match an exact enrolled institutional email or student number. Review mismatches and inaccessible files in the import job. Students can also upload and select a preferred version.
-3. In **Organization → Campaigns**, create the campaign and upload the job description. Supply required and preferred skills for immediate matching or let the worker extract suggested requirements. Activate the campaign and queue invitations. Each launch snapshots the specific resume, JD, match and campaign configuration.
+3. In **Organization → Interview programs**, create the campaign and upload the job description. Supply required and preferred skills for immediate matching or let the worker extract suggested requirements. Activate the campaign and queue invitations. Each launch snapshots the specific resume, JD, match and campaign configuration.
 4. Institutional attempts reserve one credit or PAYG spending headroom. Completed credit attempts consume the reservation. An unfinished reservation is released after 24 hours. PAYG charges settle after terminal evaluation from priced provider receipts and the policy saved at start. Reconcile unpriced receipts before closing the month. Spending limits gate new admissions based on charges and reservations.
 5. **Billing and usage** shows consumption, payment history, and monthly exports. The organization worker closes eligible months in Asia/Kolkata and can email statement links through Resend. The platform billing overview includes organization activity and internal profitability.
 
@@ -82,16 +91,23 @@ Count invitations, student verification links, reminders, and report emails towa
 
 ## How It Works
 
-1. Students open an interview invitation link from their organization and select a resume. The campaign supplies the job description.
-2. Prepare a question blueprint from structured candidate and role profiles. The backend enforces question count, difficulty, section mix, and the rubric.
-3. Test the microphone before starting an invited attempt. The interviewer reads each question aloud and the student records a spoken answer. Each submitted transcript queues an independent evaluation.
-4. Finish the interview or reach the session limit. Leave optional experience feedback and close the tab. After evaluation, the organization worker emails the candidate a sign-in link to the finished report.
+1. **Open the invitation.** Use the email address on the invitation, select a résumé, review consent and test the microphone. The organization supplies the job description.
+2. **Start in fullscreen.** AiiN prepares a question plan from the candidate and role profiles. The header names the current section and shows its position and the remaining time. Leaving fullscreen pauses the conversation while the timer continues.
+3. **Answer aloud.** The microphone meter shows input activity. Speak to interrupt AiiN. After roughly 1.9 seconds of silence, the app requests the final transcript and submits the answer automatically. Transcription and network time can add to the delay. Only AiiN’s words appear in the live captions.
+4. **Continue the conversation.** AiiN can ask a focused follow-up, clarify an ambiguous detail or move to the next planned question. The evaluation worker assesses each submitted answer in the background.
+5. **Finish and leave optional feedback.** Students can close the tab. The organization worker sends a sign-in link when the report is ready. Students can also access finished reports from interview history.
 
-See the [Phase 5 operations guide](docs/phase-5-operations.md) for report release, monthly reconciliation, deployment, and recovery.
+### Voice providers
 
-Interview questions stream from Inworld TTS-2 Flash (`inworld-tts-2-flash`). Set `INWORLD_API_KEY` in the backend .env to the Base64 credential from the Inworld portal without the Basic prefix. Set `INWORLD_VOICE_ID` to a voice ID (default `Ashley`) and restart the API. The server sends question text to Inworld. Candidate transcription uses Sarvam when `SARVAM_API_KEY` is configured and `SARVAM_SPEECH_ENABLED` is true. Browser speech is available as a fallback on browsers that support voice playback and recognition.
+| Function | Configuration |
+|---|---|
+| Question generation and evaluation | Set `SARVAM_API_KEY` on the backend. The task-specific model overrides in `.env.example` are optional. |
+| Speech recognition | `SARVAM_SPEECH_ENABLED=true` enables Sarvam transcription with the Sarvam key. Students can choose their microphone and speech language. |
+| Interviewer voice | Inworld TTS-2 Flash (`inworld-tts-2-flash`) receives the question text. Set `INWORLD_API_KEY` to the Base64 credential without the `Basic` prefix. Set `INWORLD_VOICE_ID` to a voice available to your account. The example file uses `Felix`. |
 
-Report email uses `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `PUBLIC_APP_URL`. Run both workers against the same database. Candidates can also open their finished reports from interview history.
+The app can fall back to browser playback or speech recognition where supported. The live page hides candidate text, but the backend still stores answers for evaluation and reporting. Keep provider keys on the server.
+
+See the [Phase 5 operations guide](docs/phase-5-operations.md) for report release, monthly reconciliation, deployment and recovery.
 
 ## Architecture
 
@@ -154,7 +170,7 @@ with each generated blueprint/report.
 | Selected level | Intended experience | What questions and evaluation expect |
 |---|---|---|
 | Easy | Fresher / entry-level, typically 0-1 years | Fundamentals, definitions, guided application, basic reasoning; no production ownership or specialist depth |
-| Medium | Independent early-to-mid-level practitioner, typically 2-5 years | Practical application, trade-offs, debugging, and concrete examples |
+| Medium | Independent early-to-mid-level practitioner, typically 2-5 years | Practical application, trade-offs, troubleshooting, and concrete examples |
 | Hard | Experienced / senior, typically 5+ years or equivalent depth | System-level judgment, complex trade-offs, failure modes, security, scale, and defended decisions; no obscure trivia |
 
 The selected definition is included in both blueprint generation and answer
@@ -222,11 +238,13 @@ timeout.
 | `POST` | `/api/v1/auth/logout` | Revoke the refresh-token family and clear the cookie |
 | `GET` | `/api/v1/auth/me` | Return the current account |
 
+Students start invited attempts through `POST /api/v1/student/invitations/start`. The returned session ID identifies the interview.
+
 Interview endpoints are under `/api/v1/interview-sessions`.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `POST` | `/` | Create a new interview session (difficulty + duration) |
+| `POST` | `/` | Create a personal session for eligible legacy accounts only |
 | `GET` | `/` | List the signed-in user’s sessions (`limit` + `cursor` pagination) |
 | `GET` | `/{id}` | Return session metadata and the final report, if available |
 | `GET` | `/{id}/turns` | Return ordered questions, answers, and per-answer evaluations |
@@ -234,7 +252,13 @@ Interview endpoints are under `/api/v1/interview-sessions`.
 | `POST` | `/{id}/job-description` | Upload job description |
 | `POST` | `/{id}/start` | Parse documents, generate candidate/JD profiles concurrently, then generate the blueprint |
 | `POST` | `/{id}/begin` | Begin the interview loop, get first question |
-| `POST` | `/{id}/answer` | Submit an answer, get evaluation + next question (or final report) |
+| `POST` | `/{id}/answer` | Submit an answer and receive the next question or completion state |
+| `POST` | `/{id}/speak` | Stream the current question as 16 kHz PCM |
+| `POST` | `/{id}/voice-ticket` | Request a short-lived transcription ticket |
+| `WebSocket` | `/{id}/speech` | Stream microphone audio and receive speech events |
+| `POST` | `/{id}/finish` | End the interview |
+| `PUT` | `/{id}/feedback` | Save optional experience feedback |
+| `GET` | `/{id}/report` | Retrieve the report when available |
 
 History endpoints only return sessions owned by the authenticated account. The
 session list defaults to 20 results and accepts `limit` values from 1 to 100;
@@ -247,17 +271,21 @@ the turns endpoint includes the saved answer-level feedback.
 
 ```text
 app/
-├── main.py                  # FastAPI app & router registration
-├── core/                    # Configuration & enums
-├── db/                      # Database setup & dependencies
-├── models/                  # SQLAlchemy database models
-├── schemas/                 # Pydantic request/response schemas
-├── repositories/            # Database queries & CRUD
-├── services/                # Business logic
-├── ai/                      # Sarvam and structured LLM integration
-└── utils/                   # Utility functions
-
----
+  main.py           FastAPI application
+  api/v1/           HTTP and WebSocket routes
+  core/             Configuration, interview design and scoring
+  ai/               Prompts, model providers and response schemas
+  services/         Interview runtime, speech, programs and billing
+  workers/          Evaluation, reporting and organization jobs
+  db/               Database sessions
+  models/           SQLAlchemy models
+  repositories/     Database operations
+  schemas/          Request and response types
+frontend/src/       React pages, voice hooks and audio worklets
+alembic/            Schema migrations
+tests/              Backend tests
+.vscode/            Local startup tasks
+```
 
 ## Data Model
 
@@ -341,22 +369,75 @@ erDiagram
 
 ## Getting Started
 
-```bash
-# clone and install
-git clone https://github.com/Saad-V/ai-interview-platform.git
-cd ai-interview-platform
-pip install -r requirements.txt
+The project’s CI uses Python 3.12, Node.js 24 and PostgreSQL 15. Install Git, Python, Node.js with npm and [Mailpit](#local-email-with-mailpit). Use a dedicated development database.
 
-# configure environment
-cp .env.example .env
-# Set DATABASE_URL, SARVAM_API_KEY and JWT_SECRET_KEY.
-alembic upgrade head
+### Install dependencies
 
-# run
-uvicorn app.main:app --reload
+Run these commands from the repository root in PowerShell. The copy step preserves an existing `.env`.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt pytest
+npm ci --prefix frontend
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-API docs are auto-generated by FastAPI at `/docs` once the server is running.
+On macOS or Linux, activate the environment with `source .venv/bin/activate` and copy the template with `cp -n .env.example .env`.
+
+### Configure the backend
+
+Edit the root `.env`. Set `DATABASE_URL` to your PostgreSQL connection string, for example `postgresql+psycopg://USER:PASSWORD@127.0.0.1:5432/aiin`. Configure the [voice providers](#voice-providers) and use these values for local development.
+
+```dotenv
+EMAIL_BACKEND=mailpit
+PUBLIC_APP_URL=http://localhost:5173
+CORS_ALLOWED_ORIGINS=http://localhost:5173
+```
+
+Generate the JWT signing secret and integration encryption key once. Copy the first output into `JWT_SECRET_KEY` and the second into `INTEGRATION_ENCRYPTION_KEY`. Keep these private and stable across restarts so queued links remain readable.
+
+```sh
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+After saving both keys in `.env`, apply the schema with `python -m alembic upgrade head`.
+
+### Start the application
+
+In VS Code, choose **Terminal → Run Task → Start servers**. The task starts Mailpit, FastAPI, Vite, the evaluation worker and the organization worker. It sets `PUBLIC_APP_URL` to `http://localhost:5173` for local development.
+
+To run manually, open a separate terminal for each command from the project root. Activate the Python environment in each Python terminal.
+
+```sh
+python .vscode/start-mailpit.py
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+python -m app.workers.run
+python -m app.workers.organization_worker
+npm --prefix frontend run dev -- --port 5173 --strictPort
+```
+
+Open [AiiN](http://localhost:5173), [API documentation](http://127.0.0.1:8000/docs) and the [Mailpit inbox](http://127.0.0.1:8025).
+
+### Check a local interview
+
+1. [Register an organization](#organization-workspaces) and open its verification email in Mailpit.
+2. Add a student with a branch and résumé. Create a program with a target role, assessment focus and job description. Ensure the organization has interview capacity.
+3. Schedule a round and select the student. When the round opens, use the invitation in Mailpit in a separate browser profile for the student.
+4. Complete a spoken answer and check that the next question plays automatically. Finish the interview and check Mailpit for the report link after evaluation.
+
+If a link points to an old port, restart the API and organization worker and resend the invitation. Existing messages retain their original URLs. If Vite reports `ECONNREFUSED` on port 8000, check the API terminal and database migration task.
+
+### Run checks
+
+```sh
+python -m pytest -q
+npm --prefix frontend run lint
+npm --prefix frontend run build
+```
+
+Use a disposable database for PostgreSQL concurrency tests. Simulated provider tests do not verify live audio quality or external email delivery.
 
 ---
 
@@ -370,11 +451,10 @@ API docs are auto-generated by FastAPI at `/docs` once the server is running.
 
 ---
 
-Author
-V Muhammed Saad Sabeel
-
 ## Background evaluation and report worker
 
 Run `python -m app.workers.run` alongside the API and the organization worker. Configure `EVALUATION_WORKER_POLL_SECONDS`, `EVALUATION_JOB_LEASE_SECONDS`, and `EVALUATION_JOB_MAX_ATTEMPTS` in the backend environment. The report page checks the compact report endpoint with bounded backoff and offers a manual refresh.
 
 Configure `SARVAM_EVALUATION_MAX_OUTPUT_TOKENS` within your Token Factory limits. The default is 4096 tokens. Background evaluation makes one model call per attempt. Transient provider errors use bounded retries. Truncation and deterministic credential or quota errors end the job. The report worker synthesizes findings directly from the verified rubric evidence.
+
+**Author** V Muhammed Saad Sabeel
