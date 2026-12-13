@@ -7,7 +7,7 @@ from typing import Literal
 import anyio
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -39,8 +39,14 @@ def check_enabled():
 
 
 @router.post("/{session_id}/voice-ticket")
-def issue_voice_ticket(payload: VoiceRequest, interview: InterviewSession = Depends(require_playable_interview)):
+def issue_voice_ticket(
+    payload: VoiceRequest,
+    interview: InterviewSession = Depends(require_playable_interview),
+    origin: str | None = Header(default=None),
+):
     check_enabled()
+    if origin is not None and origin not in settings.parsed_cors_allowed_origins:
+        raise HTTPException(403, "Voice access is blocked for this site. Open the original interview link or contact support.")
     if interview.status != InterviewStatus.IN_PROGRESS or interview.runtime_version != payload.runtime_version:
         raise HTTPException(409, "Reconnect to continue from the current question.")
     return {"ticket": create_speech_ticket(str(interview.user_id), str(interview.id), interview.runtime_version)}
@@ -123,9 +129,13 @@ async def transcribe(session_id: uuid.UUID, client: WebSocket):
                 await client.send_json({"type": "ready"})
             elif kind == "vad.speech_start":
                 last_speech_end = None
+                if not disconnected:
+                    await client.send_json({"type": "speech_start"})
             elif kind == "vad.speech_end":
                 voiced_segments += 1
                 last_speech_end = monotonic()
+                if not disconnected:
+                    await client.send_json({"type": "speech_end"})
             elif kind in {"transcript.partial", "transcript.final"}:
                 final = kind == "transcript.final"
                 if final:

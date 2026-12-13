@@ -25,7 +25,7 @@ function Cohorts({ org, userId }: { org: Workspace; userId: string }) {
     onSuccess: async () => { setDraft(undefined); await client.invalidateQueries({ queryKey: key }); },
   });
   const editing = draft === 'new' ? undefined : draft;
-  return <div className="space-y-5">
+  return <div className="swiss-page workspace-tool">
     <Link to={'/organization/' + org.slug + '/students'} className="text-link text-sm">← Students</Link>
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="editorial text-4xl">Student cohorts</h1>

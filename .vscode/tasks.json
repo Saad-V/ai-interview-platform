@@ -1,7 +1,8 @@
 {
   "version": "2.0.0",
   "options": {
-    "cwd": "${workspaceFolder}"
+    "cwd": "${workspaceFolder}",
+    "env": { "PUBLIC_APP_URL": "http://localhost:5173" }
   },
   "presentation": {
     "panel": "dedicated"

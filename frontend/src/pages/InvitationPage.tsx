@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Check, ChevronDown } from 'lucide-react';
+import { ArrowRight, Check } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useInterviewDispatch } from '../hooks/useInterview';
 import { InterviewStatus } from '../types/interview';
@@ -24,7 +24,7 @@ export default function InvitationPage() {
   const { hash } = useLocation();
   const [token] = useState(() => hash.slice(1) || sessionStorage.getItem(inviteStorage) || '');
   const [selection, setSelection] = useState('');
-  const [showUpload, setShowUpload] = useState(false);
+  const resumeInput = useRef<HTMLInputElement>(null);
   const [accepted, setAccepted] = useState(false);
   const [microphone, setMicrophone] = useState<'ready' | 'unavailable'>();
   const [checkingMic, setCheckingMic] = useState(false);
@@ -66,7 +66,6 @@ export default function InvitationPage() {
     mutationFn: async (data: FormData) => (await api.post<ResumeVersion>(endpoint, data)).data,
     onSuccess: (version) => {
       setSelection(version.id);
-      setShowUpload(true);
       requestId.current = null;
       return client.invalidateQueries({ queryKey: versionsKey });
     },
@@ -75,10 +74,13 @@ export default function InvitationPage() {
     mutationFn: ({ id, filename }: ResumeVersion) => downloadDocument(`${endpoint}/${id}/download`, filename),
   });
 
-  function uploadResume(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    upload.mutate(new FormData(form), { onSuccess: () => form.reset() });
+  function uploadResume(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    const data = new FormData();
+    data.set('file', file);
+    upload.mutate(data);
   }
 
   function enterAttempt(attempt: Attempt) {
@@ -126,7 +128,7 @@ export default function InvitationPage() {
 
   const { campaign, unfinished, attempts_remaining: attemptsRemaining } = invitation;
   const timezone = round?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const blocked = Boolean(early || expired) || !version?.usable || !accepted || microphone !== 'ready' || checkingMic || start.isPending;
+  const blocked = Boolean(early || expired) || !version?.usable || !accepted || microphone !== 'ready' || checkingMic || start.isPending || upload.isPending;
   return <main className="reading-page invitation-page invitation-grid">
     <div className="invitation-overview">
       <header>
@@ -163,7 +165,7 @@ export default function InvitationPage() {
 
       <div className="invitation-step">
         <h3>{version ? <label htmlFor="invitation-resume">Resume</label> : 'Resume'}</h3>
-        {version && <>
+        {version && (
           <select id="invitation-resume" className={fieldClass} title={version.filename} value={version.id} onChange={(event) => {
             setSelection(event.target.value);
             requestId.current = null;
@@ -173,28 +175,19 @@ export default function InvitationPage() {
               {!item.usable && (item.parsing_status === 'failed' ? ' · unreadable' : ' · processing')}
             </option>)}
           </select>
+        )}
+        <input ref={resumeInput} hidden type="file" accept=".pdf,.docx,.doc,.txt" onChange={uploadResume} />
+        {versions.isPending ? <p className="invitation-note" role="status">Loading resumes…</p> : (
           <div className="invitation-resume-actions">
-            <button className="invitation-text-action" type="button" aria-expanded={showUpload} aria-controls="invitation-upload"
-              onClick={() => setShowUpload(!showUpload)}>
-              <ChevronDown size={16} aria-hidden="true" /> Upload another resume
+            <button className="invitation-text-action" type="button" disabled={upload.isPending} onClick={() => resumeInput.current?.click()}>
+              {upload.isPending ? 'Uploading…' : version ? 'Upload another resume' : 'Upload resume'}
             </button>
-            <button className="invitation-text-action" type="button" disabled={preview.isPending} onClick={() => preview.mutate(version)}>
+            {version && <button className="invitation-text-action" type="button" disabled={preview.isPending} onClick={() => preview.mutate(version)}>
               {preview.isPending ? 'Downloading…' : 'Download resume'}
-            </button>
+            </button>}
           </div>
-        </>}
-        {!version && versions.isPending && <p className="invitation-note" role="status">Loading resumes…</p>}
-        <div id="invitation-upload" hidden={version ? !showUpload : versions.isPending}>
-          <form className="invitation-controls" onSubmit={uploadResume}>
-            <label className="min-w-0 text-sm font-medium">
-              Resume file
-              <input className={fieldClass} type="file" name="file" accept=".pdf,.docx,.doc,.txt" required />
-            </label>
-            <button className="secondary-action invitation-secondary" disabled={upload.isPending}>
-              {upload.isPending ? 'Uploading…' : 'Upload'}
-            </button>
-          </form>
-        </div>
+        )}
+        {upload.isPending && <span className="sr-only" role="status">Uploading resume</span>}
         {version && !version.usable && <p className="invitation-note" role="status">
           {version.parsing_status === 'failed' ? 'Choose or upload a readable resume.' : 'Your selected resume is processing.'}
         </p>}

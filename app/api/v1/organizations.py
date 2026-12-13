@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, or_, select
@@ -14,11 +14,12 @@ from app.models.campaign import ResumeVersion
 from app.models.interview_session import InterviewSession
 from app.models.organization import Organization, OrganizationMembership, OrganizationRole, OrganizationStudent
 from app.models.user import User
-from app.schemas.auth import UserResponse
+from app.schemas.auth import PlatformAccountEntry
 from app.schemas.organization import (
     IssuedJoinCode, JoinCodeStatus, MemberCreate, MemberUpdate, MemberView, OrganizationCreate,
     OrganizationDashboard, OrganizationJoin, OrganizationStudentDetails, OrganizationUpdate,
-    OrganizationView, PlatformDashboard, PlatformOrganizationView, ProfileUpdate, RosterStudent, StudentDashboard, StudentProfile, StudentRecordWrite, StudentRosterPage,
+    OrganizationView, PlatformDashboard, PlatformOrganizationDirectoryEntry, PlatformOrganizationView,
+    PlatformStudentEntry, ProfileUpdate, RosterStudent, StudentDashboard, StudentProfile, StudentRecordWrite, StudentRosterPage,
     WorkspaceAccess, WorkspaceView,
 )
 from app.services.organization_access import (
@@ -42,6 +43,14 @@ def require_platform_admin(db: Database, user: CurrentUser) -> User:
 
 
 PlatformAdmin = Annotated[User, Depends(require_platform_admin)]
+
+
+def roster_has_resume():
+    student = OrganizationStudent
+    return select(ResumeVersion.id).where(
+        ResumeVersion.organization_id == student.organization_id,
+        or_(ResumeVersion.student_record_id == student.id, ResumeVersion.student_id == student.user_id),
+    ).exists()
 
 
 def commit(db: Session, conflict: str):
@@ -96,32 +105,104 @@ def list_workspaces(db: Database, user: CurrentUser):
     )
 
 
-@router.get("/platform/organizations", response_model=list[PlatformOrganizationView])
-def list_organizations(db: Database, admin: PlatformAdmin, include_deleted: bool = False):
-    query = select(Organization).order_by(Organization.name, Organization.id)
+@router.get("/platform/organizations", response_model=list[PlatformOrganizationDirectoryEntry])
+def list_organizations(db: Database, admin: PlatformAdmin, response: Response, include_deleted: bool = False):
+    response.headers["Cache-Control"] = "private, no-store"
+    active_students = select(func.count(OrganizationStudent.id)).where(
+        OrganizationStudent.organization_id == Organization.id,
+        OrganizationStudent.active.is_(True),
+    ).correlate(Organization).scalar_subquery()
+    query = select(Organization, active_students).order_by(Organization.name, Organization.id)
+    owners = (
+        select(OrganizationMembership.organization_id, User.email)
+        .join(User, User.id == OrganizationMembership.user_id)
+        .join(Organization, Organization.id == OrganizationMembership.organization_id)
+        .where(OrganizationMembership.role == OrganizationRole.OWNER, OrganizationMembership.active.is_(True))
+        .order_by(User.email)
+    )
     if not include_deleted:
         query = query.where(Organization.deleted_at.is_(None))
-    return db.scalars(query).all()
+        owners = owners.where(Organization.deleted_at.is_(None))
+    owner_emails: dict[uuid.UUID, list[str]] = {}
+    for organization_id, email in db.execute(owners):
+        owner_emails.setdefault(organization_id, []).append(email)
+    return [
+        PlatformOrganizationDirectoryEntry(
+            **PlatformOrganizationView.model_validate(organization).model_dump(),
+            created_at=organization.created_at,
+            owner_emails=owner_emails.get(organization.id, []),
+            active_student_count=count,
+        )
+        for organization, count in db.execute(query)
+    ]
 
 
-@router.get("/platform/accounts", response_model=list[UserResponse])
+@router.get("/platform/accounts", response_model=list[PlatformAccountEntry])
 def list_accounts(
     db: Database, admin: PlatformAdmin, response: Response,
     q: Annotated[str, Query(max_length=320)] = "",
+    account_type: Literal["legacy", "student", "organization"] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
     response.headers["Cache-Control"] = "private, no-store"
     search = q.strip()
-    query = select(User.id, User.email, User.account_type)
+    query = select(User.id, User.email, User.account_type, User.display_name, User.created_at)
+    if account_type:
+        query = query.where(User.account_type == account_type)
     if search:
         try:
             account_id = uuid.UUID(search)
         except ValueError:
-            query = query.where(User.email.contains(search.casefold(), autoescape=True))
+            term = search.lower()
+            query = query.where(or_(func.lower(User.email).contains(term, autoescape=True),
+                                    func.lower(User.display_name).contains(term, autoescape=True)))
         else:
             query = query.where(User.id == account_id)
-    return db.execute(query.order_by(User.email, User.id).offset(offset).limit(limit)).mappings().all()
+    accounts = db.execute(query.order_by(User.email, User.id).offset(offset).limit(limit)).mappings().all()
+    if not accounts:
+        return []
+    workspaces = {}
+    memberships = db.execute(
+        select(OrganizationMembership.user_id, Organization.id, Organization.name, OrganizationMembership.role)
+        .join(Organization, Organization.id == OrganizationMembership.organization_id)
+        .where(OrganizationMembership.user_id.in_([account["id"] for account in accounts]),
+               OrganizationMembership.active.is_(True), Organization.deleted_at.is_(None))
+        .order_by(Organization.name, Organization.id)
+    )
+    for user_id, organization_id, name, role in memberships:
+        workspaces.setdefault(user_id, []).append({"id": organization_id, "name": name, "role": role})
+    return [{**account, "workspaces": workspaces.get(account["id"], [])} for account in accounts]
+
+
+@router.get("/platform/students", response_model=list[PlatformStudentEntry])
+def list_platform_students(
+    db: Database, admin: PlatformAdmin, response: Response,
+    q: Annotated[str, Query(max_length=320)] = "",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    student = OrganizationStudent
+    query = select(student, Organization.name, roster_has_resume()).join(
+        Organization, Organization.id == student.organization_id,
+    ).where(Organization.deleted_at.is_(None))
+    term = q.strip().lower()
+    if term:
+        query = query.where(or_(*(
+            func.lower(field).contains(term, autoescape=True)
+            for field in (student.display_name, student.email, student.student_number, Organization.name)
+        )))
+    rows = db.execute(query.order_by(
+        func.lower(student.display_name).asc().nulls_last(), student.email, student.id,
+    ).offset(offset).limit(limit))
+    return [
+        PlatformStudentEntry(
+            **RosterStudent.model_validate(record).model_copy(update={"has_resume": has_resume}).model_dump(),
+            organization_name=name, created_at=record.created_at,
+        )
+        for record, name, has_resume in rows
+    ]
 
 
 @router.post("/platform/organizations", response_model=OrganizationView, status_code=201)
@@ -283,11 +364,7 @@ def list_students(
     require_staff(db, organization_id, user.id, roles=ROSTER_READERS)
     response.headers["Cache-Control"] = "private, no-store"
     student = OrganizationStudent
-    has_resume = select(ResumeVersion.id).where(
-        ResumeVersion.organization_id == student.organization_id,
-        or_(ResumeVersion.student_record_id == student.id, ResumeVersion.student_id == student.user_id),
-    ).exists()
-    query = select(student, has_resume).where(student.organization_id == organization_id)
+    query = select(student, roster_has_resume()).where(student.organization_id == organization_id)
     if department:
         query = query.where(student.department == department)
     if graduation_year:

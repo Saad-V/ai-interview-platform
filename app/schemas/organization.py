@@ -72,6 +72,12 @@ class PlatformOrganizationView(OrganizationView):
     deleted_at: datetime | None = None
 
 
+class PlatformOrganizationDirectoryEntry(PlatformOrganizationView):
+    created_at: datetime
+    owner_emails: list[str]
+    active_student_count: int
+
+
 class WorkspaceAccess(BaseModel):
     user_id: uuid.UUID
     platform_admin: bool
@@ -160,6 +166,11 @@ class RosterStudent(BaseModel):
     active: bool
     source: str
     has_resume: bool = False
+
+
+class PlatformStudentEntry(RosterStudent):
+    organization_name: str
+    created_at: datetime
 
 
 class StudentRecordWrite(BaseModel):

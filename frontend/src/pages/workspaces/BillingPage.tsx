@@ -8,7 +8,7 @@ import { ActionError } from './WorkspaceLayout';
 
 type Offer = {id: string; name: string; months: number; credits: number; price_paise: number};
 type Invoice = {id: string; period: string; amount_paise: number; paid_paise: number; billable_interviews: number | null; credits_consumed: number | null};
-type Checkout = {id: string; amount_paise: number; provider_order_id: string | null; public_key: string | null; status: string; expires_at: string};
+type Checkout = {id: string; amount_paise: number; provider_order_id: string | null; public_key: string | null; status: string; expires_at: string; created_at?: string};
 type Subscription = {
   id: string; checkout_id: string; status: string; starts_at: string | null; expires_at: string | null;
   renewal_id: string | null; cancel_at_term_end: boolean; can_renew: boolean; renewal_price_paise: number | null;
@@ -18,13 +18,11 @@ type Dashboard = {
   period: string; mode: string | null; credits_available: number; credits_consumed: number; limit_warning: boolean;
   credits_held_for_rounds: number; credits_held_for_attempts: number;
   payment_test_mode: boolean;
-  accrued_paise: number; reserved_paise: number; scheduled_reserved_paise: number; spending_limit_paise: number; suspended: boolean;
-  provider_units: Record<string, number>; billable_interviews: number; unsettled_interviews: number;
-  campaign_attempts: number; completed_campaign_attempts: number;
+  accrued_paise: number; reserved_paise: number; spending_limit_paise: number; suspended: boolean;
+  billable_interviews: number;
   offers: Offer[]; invoices: Invoice[]; checkouts: Checkout[];
   subscriptions: Subscription[]; payg_payment_overdue: boolean; limit_reached: boolean;
-  statement: { closed: boolean; invoice_id: string | null; amount_payable_paise: number | null;
-    credits: Record<string, { purchased: number; refunded: number; available: number }> };
+  statement: {amount_payable_paise: number | null};
 };
 type CheckoutOptions = {
   key: string; order_id: string; amount: number; currency: string; name: string;
@@ -35,6 +33,11 @@ type CheckoutOptions = {
 type CheckoutWindow = Window & {Razorpay?: new (options: CheckoutOptions) => {open(): void}};
 
 const money = (paise: number) => new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(paise / 100);
+const billingDate = new Intl.DateTimeFormat('en-IN', {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata'});
+const dateLabel = (value: string) => billingDate.format(new Date(value));
+const monthLabel = (value: string) => new Date(`${value}-01T00:00:00Z`).toLocaleDateString('en-IN', {
+  month: 'long', year: 'numeric', timeZone: 'UTC',
+});
 const sandboxContact = { contact: '+919000090000', email: 'checkout-test@example.com' };
 const openPaymentStatuses = ['creating', 'pending', 'failed'];
 let checkoutScript: Promise<void> | undefined;
@@ -128,9 +131,9 @@ export default function BillingPage() {
     onSuccess: () => queryClient.invalidateQueries({queryKey}),
   });
   const exportFile = useMutation({
-    mutationFn: (selection: { invoice: Invoice; format: 'csv' | 'pdf' } | { period: string; report: 'statement' | 'usage' }) => {
+    mutationFn: (selection: { invoice: Invoice; format: 'csv' | 'pdf' } | { period: string }) => {
       if ('period' in selection) {
-        return downloadDocument(`${endpoint}/${selection.report}.csv?period=${selection.period}`, `${selection.report}-${selection.period}.csv`);
+        return downloadDocument(`${endpoint}/statement.csv?period=${selection.period}`, `statement-${selection.period}.csv`);
       }
       const { invoice, format } = selection;
       return downloadDocument(`${endpoint}/invoices/${invoice.id}/${format}`, `aiin-${invoice.period}.${format}`);
@@ -138,69 +141,69 @@ export default function BillingPage() {
   });
   if (!org) return <h1 className="editorial text-4xl">Billing access required</h1>;
   const data = dashboard.data;
-  return <div className="space-y-6">
+  const payAsYouGo = data?.mode === 'payg';
+  const heldCredits = data ? data.credits_held_for_rounds + data.credits_held_for_attempts : 0;
+  const subscriptions = data?.subscriptions.filter((term) => term.starts_at || term.can_renew) ?? [];
+  return <div className="swiss-page workspace-tool">
     <Link className="text-link" to={`/organization/${org.slug}`}>← {org.name}</Link>
-    <div className="flex flex-wrap items-center justify-between gap-3">
+    <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="editorial text-4xl">Billing and usage</h1>
       <button className="secondary-action" onClick={() => void dashboard.refetch()} disabled={dashboard.isFetching}>
         <RefreshCw size={16} aria-hidden="true" /> Refresh billing
       </button>
-    </div>
+    </header>
     <ActionError error={dashboard.error ?? purchase.error ?? refreshPayment.error ?? renewal.error ?? exportFile.error} />
     {notice && <p role="status">{notice}</p>}
+    {dashboard.isPending && <p role="status">Loading billing…</p>}
     {data && <>
-      {data.payment_test_mode && org.role === 'owner' && <section className="card space-y-1 p-4" aria-label="Test payments">
-        <h2 className="font-semibold">Razorpay test payments</h2>
-        <p className="text-sm">Use Netbanking and choose <strong>Success</strong> on the mock bank page. If Checkout asks for a mobile number, use <strong>90000 90000</strong> with India (+91) selected.</p>
-      </section>}
-      <section className="card space-y-3 p-5">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2 className="text-xl font-semibold">{data.period} usage statement</h2>
+      <section className="card space-y-5 p-5 sm:p-6" aria-labelledby="billing-summary">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 id="billing-summary" className="text-xl font-semibold">Usage summary</h2>
+            {data.mode && <p className="text-sm text-text-secondary">{payAsYouGo ? 'Pay as you go' : 'Interview credits'}</p>}
+          </div>
           <label className="text-sm">Billing month<input type="month" className={fieldClass} value={data.period}
             onChange={(event) => setSearch(event.target.value ? {period: event.target.value} : {})} /></label>
         </div>
-        <p>{data.suspended ? 'Billing suspended' : data.mode ? `Mode: ${data.mode === 'payg' ? 'Pay as you go' : 'Interview credits'}` : 'Buy a plan or recharge to activate interview billing.'}</p>
-        <dl className="billing-metrics grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
-          <div className="metric-cell"><dt>Credits available now</dt><dd>{data.credits_available}</dd></div>
-          <div className="metric-cell"><dt>Credits used</dt><dd>{data.credits_consumed}</dd></div>
-          <div className="metric-cell"><dt>Accrued usage</dt><dd>{money(data.accrued_paise)}</dd></div>
-          <div className="metric-cell"><dt>Reserved spending</dt><dd>{money(data.reserved_paise)}</dd>
-            {data.scheduled_reserved_paise > 0 && <dd className="text-sm text-text-secondary">
-              {money(data.scheduled_reserved_paise)} held for scheduled rounds
-            </dd>}
-          </div>
+        <dl className="billing-metrics grid grid-cols-2 gap-4 text-sm lg:grid-cols-4">
+          {(!payAsYouGo || data.credits_available > 0) && <div className="metric-cell">
+            <dt>Credits available now</dt><dd>{data.credits_available.toLocaleString()}</dd>
+          </div>}
+          {(!payAsYouGo || data.credits_consumed > 0) && <div className="metric-cell">
+            <dt>Credits used in {monthLabel(data.period)}</dt><dd>{data.credits_consumed.toLocaleString()}</dd>
+          </div>}
+          <div className="metric-cell"><dt>Billable interviews</dt><dd>{data.billable_interviews.toLocaleString()}</dd></div>
+          {payAsYouGo && <>
+            <div className="metric-cell"><dt>Usage charges</dt><dd>{money(data.accrued_paise)}</dd></div>
+            {data.reserved_paise > 0 && <div className="metric-cell"><dt>Spending reserved</dt><dd>{money(data.reserved_paise)}</dd></div>}
+          </>}
+          {data.statement.amount_payable_paise !== null && <div className="metric-cell">
+            <dt>Invoice balance</dt><dd>{money(data.statement.amount_payable_paise)}</dd>
+          </div>}
         </dl>
-        {data.credits_held_for_rounds + data.credits_held_for_attempts > 0 && <section className="rounded-lg border border-border p-3 text-sm">
-          <h3 className="font-semibold">Credits on hold</h3>
-          <p>{data.credits_held_for_rounds} for round slots · {data.credits_held_for_attempts} for unfinished attempts</p>
-          <p className="text-text-secondary">Credits are used when an interview is completed. Unused round slots are released when the round closes.</p>
-        </section>}
-        {data.payg_payment_overdue && <p role="status">Pay the overdue invoice to resume PAYG interviews.</p>}
+        {heldCredits > 0 && <p className="text-sm text-text-secondary">
+          {heldCredits} {heldCredits === 1 ? 'credit reserved' : 'credits reserved'} for scheduled rounds or unfinished interviews.
+        </p>}
+        {data.suspended && <p className="action-error" role="status">Billing is suspended.</p>}
+        {!data.mode && <p className="text-sm">Buy a plan or recharge to activate interview billing.</p>}
+        {data.payg_payment_overdue && <p className="action-error" role="status">Pay the overdue invoice to resume pay-as-you-go interviews.</p>}
         {data.limit_reached ? <p role="status">The monthly spending limit is fully committed.</p> :
-          data.limit_warning && <p role="status">Accrued and reserved usage is approaching the monthly limit of {money(data.spending_limit_paise)}.</p>}
-        {data.statement.amount_payable_paise !== null && <p className="font-medium">Amount payable {money(data.statement.amount_payable_paise)}</p>}
-        {Object.entries(data.statement.credits).map(([kind, credit]) => <p key={kind} className="text-sm">
-          <span className="capitalize">{kind}</span> credits · {credit.purchased} purchased · {credit.refunded} refunded · {credit.available} available {data.statement.closed ? 'at closing' : 'this month'}
-        </p>)}
-        <p className="text-sm">{data.billable_interviews} billable interviews · {data.unsettled_interviews} awaiting settlement</p>
-        <p className="text-sm">{data.completed_campaign_attempts} of {data.campaign_attempts} campaign attempts completed</p>
-        {Object.entries(data.provider_units).map(([unit, value]) => <p className="text-sm" key={unit}>{unit.replaceAll('_', ' ')} · {value.toLocaleString()}</p>)}
-        <div className="flex flex-wrap gap-4">
-          <button className="secondary-action" onClick={() => exportFile.mutate({period: data.period, report: 'statement'})}><Download size={16} aria-hidden="true" /> Download statement CSV</button>
-          <button className="secondary-action" onClick={() => exportFile.mutate({period: data.period, report: 'usage'})}><Download size={16} aria-hidden="true" /> Download detailed usage CSV</button>
-        </div>
+          data.limit_warning && <p role="status">Usage and reservations are approaching the {money(data.spending_limit_paise)} monthly spending limit.</p>}
+        <button className="secondary-action" disabled={exportFile.isPending} onClick={() => exportFile.mutate({period: data.period})}>
+          <Download size={16} aria-hidden="true" /> Download statement CSV
+        </button>
       </section>
       <div className="split-section">
         <section className="section-rule space-y-3">
-          <h2 className="text-xl font-semibold">Subscription terms</h2>
+          <h2 className="text-xl font-semibold">Your subscriptions</h2>
           <p className="text-sm text-text-secondary">Prepaid plans renew when an owner pays for the next term. Credits expire with each term.</p>
-          {data.subscriptions.length === 0 && <p className="text-sm">No subscription terms yet.</p>}
-          <ul className="divide-y divide-border">{data.subscriptions.map((term) => <li key={term.id} className="flex flex-wrap justify-between gap-3 py-3">
+          {subscriptions.length === 0 && <p className="text-sm">No subscriptions yet.</p>}
+          <ul className="divide-y divide-border">{subscriptions.map((term) => <li key={term.id} className="flex flex-wrap justify-between gap-3 py-3">
             <div>
               <p className="font-medium">{term.plan.name} <span className="font-normal capitalize">· {term.status.replaceAll('_', ' ')}</span></p>
               <p className="text-sm">{term.plan.credits} credits · {money(term.plan.price_paise)}</p>
-              {term.starts_at && term.expires_at && <p className="text-sm">{new Date(term.starts_at).toLocaleDateString('en-IN')} to {new Date(term.expires_at).toLocaleDateString('en-IN')}</p>}
-              {term.renewal_id && <p className="text-sm">Renewal checkout exists.</p>}
+              {term.starts_at && term.expires_at && <p className="text-sm">{dateLabel(term.starts_at)} to {dateLabel(term.expires_at)}</p>}
+              {term.renewal_id && <p className="text-sm">Next term arranged. See payment history for checkout status.</p>}
               {term.cancel_at_term_end && <p className="text-sm">Renewal stopped at term end.</p>}
             </div>
             {org.role === 'owner' && <div className="flex flex-wrap items-center gap-3">
@@ -221,6 +224,10 @@ export default function BillingPage() {
             </li>)}
             {data.offers.length === 0 && <li className="py-3">No packages available.</li>}
           </ul>
+          {data.payment_test_mode && org.role === 'owner' && <details className="mt-3 text-sm text-text-secondary">
+            <summary className="min-h-11 py-2 font-medium">Test payment instructions</summary>
+            <p>Choose Netbanking and select <strong>Success</strong> on the mock bank page. If asked for a phone number, use <strong>90000 90000</strong> with India (+91) selected.</p>
+          </details>}
         </section>
       </div>
       <section className="section-rule">
@@ -228,7 +235,7 @@ export default function BillingPage() {
         <ul className="divide-y divide-border">
           {data.invoices.map((invoice) => <li key={invoice.id} className="flex flex-wrap justify-between gap-3 py-3">
             <div>
-              <p>{invoice.period} · {money(invoice.amount_paise)} · {money(invoice.paid_paise)} paid</p>
+              <p>{monthLabel(invoice.period)} · {money(invoice.amount_paise)} total · {money(invoice.paid_paise)} paid</p>
               {invoice.billable_interviews !== null && <p className="text-sm">{invoice.billable_interviews} interviews · {invoice.credits_consumed} credits consumed</p>}
             </div>
             <div className="flex flex-wrap gap-3">
@@ -240,12 +247,13 @@ export default function BillingPage() {
           {data.invoices.length === 0 && <li className="py-3">No closed billing periods yet.</li>}
         </ul>
       </section>
-      <section className="card p-5">
-        <h2 className="text-xl font-semibold">Payment history</h2>
+      <details className="section-rule">
+        <summary className="py-2 text-xl font-semibold">Payment history</summary>
         <p className="text-sm text-text-secondary">Unfinished checkouts expire after 15 minutes.</p>
         <ul className="divide-y divide-border">
           {data.checkouts.map((row) => <li key={row.id} className="flex flex-wrap justify-between gap-3 py-3">
-            <p className="break-all">{money(row.amount_paise)} · {row.status.replaceAll('_', ' ')} · {row.id}</p>
+            <div><p className="font-medium">{money(row.amount_paise)} <span className="font-normal capitalize">· {row.status.replaceAll('_', ' ')}</span></p>
+              {row.created_at && <p className="text-sm text-text-secondary">{dateLabel(row.created_at)}</p>}</div>
             {org.role === 'owner' && (openPaymentStatuses.includes(row.status) || (row.status === 'expired' && row.provider_order_id)) && <div className="flex flex-wrap gap-3">
               {row.public_key && <button className="text-link" disabled={purchase.isPending} onClick={() => purchase.mutate({checkout: row})}>Continue payment</button>}
               <button className="text-link" disabled={refreshPayment.isPending} onClick={() => refreshPayment.mutate(row.id)}>Check payment</button>
@@ -253,7 +261,7 @@ export default function BillingPage() {
           </li>)}
           {data.checkouts.length === 0 && <li className="py-3">No payments yet.</li>}
         </ul>
-      </section>
+      </details>
     </>}
   </div>;
 }

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     sarvam_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     sarvam_live_stream: bool = True
     sarvam_speech_enabled: bool = True
+    sarvam_speech_pricing_plan: Literal["payg", "pro", "growth", "business"] = "payg"
     sarvam_tts_model: Literal["bulbul:v4-flash", "bulbul:v3"] = "bulbul:v4-flash"
     sarvam_tts_speaker: str | None = None
     sarvam_speech_segment_seconds: int = Field(default=90, ge=15, le=180)

@@ -45,7 +45,7 @@ class ProviderRate(BaseModel):
     model: Mapped[str] = mapped_column(String(100))
     unit: Mapped[str] = mapped_column(String(40))
     # INR micro-units per million provider units.
-    price_microrupees: Mapped[int]
+    price_microrupees: Mapped[int] = mapped_column(BigInteger)
     effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

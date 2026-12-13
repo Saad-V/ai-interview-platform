@@ -46,6 +46,10 @@ def question_response(state: dict[str, Any], *, action: str, duration_minutes: i
     totals = state.get("section_totals")
     if totals is None and state["total_main_questions"] >= len(SECTION_WEIGHTS):
         totals = section_question_counts(state["total_main_questions"])
+    # JSON object keys can be reordered by the database on resume.
+    totals = totals or {}
+    categories = [category for category in SECTION_WEIGHTS if category in totals]
+    categories.extend(category for category in totals if category not in SECTION_WEIGHTS)
     by_section = Counter(question_id.rpartition("-")[0] for question_id in completed)
     return QuestionResponse(
         turn_number=state["turn_number"],
@@ -62,7 +66,7 @@ def question_response(state: dict[str, Any], *, action: str, duration_minutes: i
         deadline_at=started_at(state) + timedelta(minutes=duration_minutes) if duration_minutes is not None else None,
         managed_speech=bool(settings.sarvam_speech_enabled and settings.sarvam_api_key),
         section_category=current.get("section_category"),
-        sections=[(category, by_section[category], total) for category, total in (totals or {}).items()],
+        sections=[(category, by_section[category], totals[category]) for category in categories],
     )
 
 

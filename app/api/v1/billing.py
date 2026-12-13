@@ -60,7 +60,7 @@ class RateData(BaseModel):
     provider: Literal["sarvam"] = "sarvam"
     model: str = Field(min_length=1, max_length=100)
     unit: Literal["input_tokens", "cached_input_tokens", "output_tokens", "stt_seconds", "tts_characters", "embedding_tokens", "document_pages"]
-    price_microrupees: int = Field(ge=0, le=2_000_000_000)
+    price_microrupees: int = Field(ge=0, le=1_000_000_000_000_000)
     effective_at: AwareDatetime
 
 
@@ -157,10 +157,22 @@ def create_rate(payload: RateData, db: Database, admin: PlatformAdmin):
 
 
 @router.get("/platform/billing/organizations/{organization_id}/usage")
-def internal_usage(organization_id: uuid.UUID, db: Database, admin: PlatformAdmin):
+def internal_usage(
+    organization_id: uuid.UUID, db: Database, admin: PlatformAdmin,
+    period: str | None = Query(default=None, pattern=BILLING_PERIOD),
+    unpriced_only: bool = False,
+):
+    query = select(ProviderUsage)
+    if period:
+        query = query.outerjoin(AttemptBilling, AttemptBilling.session_id == ProviderUsage.session_id).where(
+            period_usage_filter(organization_id, period),
+        )
+    else:
+        query = query.where(ProviderUsage.organization_id == organization_id)
+    if unpriced_only:
+        query = query.where(ProviderUsage.cost_nanorupees.is_(None))
     return [expose(row, "id session_id operation provider model outcome quantities rate_snapshot cost_nanorupees created_at")
-            for row in db.scalars(select(ProviderUsage).where(ProviderUsage.organization_id == organization_id)
-                                  .order_by(ProviderUsage.created_at.desc()).limit(200))]
+            for row in db.scalars(query.order_by(ProviderUsage.created_at.desc(), ProviderUsage.id).limit(200))]
 
 
 @router.get("/platform/billing/organizations/{organization_id}/summary")
@@ -175,14 +187,21 @@ def profitability(db, organization_id, period):
     period = period or current_period()
     start, end = period_bounds(period)
     provider_costs = db.execute(select(
-        ProviderUsage.operation,
+        ProviderUsage.operation, ProviderUsage.model,
         func.coalesce(func.sum(ProviderUsage.cost_nanorupees), 0),
         func.count().filter(ProviderUsage.cost_nanorupees.is_(None)),
     ).select_from(ProviderUsage).outerjoin(
         AttemptBilling, AttemptBilling.session_id == ProviderUsage.session_id,
-    ).where(period_usage_filter(organization_id, period)).group_by(ProviderUsage.operation)).all()
-    provider_cost = sum(row[1] for row in provider_costs)
-    unpriced = sum(row[2] for row in provider_costs)
+    ).where(period_usage_filter(organization_id, period)).group_by(ProviderUsage.operation, ProviderUsage.model)).all()
+    costs_by_operation = {}
+    costs_by_model = {}
+    for operation, model, cost, missing_rates in provider_costs:
+        costs_by_operation[operation] = costs_by_operation.get(operation, 0) + cost
+        model_totals = costs_by_model.setdefault(model, {"cost_nanorupees": 0, "unpriced_requests": 0})
+        model_totals["cost_nanorupees"] += cost
+        model_totals["unpriced_requests"] += missing_rates
+    provider_cost = sum(costs_by_operation.values())
+    unpriced = sum(totals["unpriced_requests"] for totals in costs_by_model.values())
     totals = db.execute(select(PaymentEvent.event_type, func.sum(PaymentEvent.amount_paise))
                         .join(Checkout, Checkout.id == PaymentEvent.checkout_id)
                         .where(Checkout.organization_id == organization_id, PaymentEvent.created_at >= start, PaymentEvent.created_at < end)
@@ -250,7 +269,8 @@ def profitability(db, organization_id, period):
             (estimated - overhead) * NANORUPEES_PER_PAISE - provider_cost
             if overhead is not None and not unpriced and not pending and not review and not missing_receipts else None
         ),
-        "provider_cost_by_operation_nanorupees": {operation: cost for operation, cost, _ in provider_costs},
+        "provider_cost_by_operation_nanorupees": costs_by_operation,
+        "provider_cost_by_model": costs_by_model,
     }
 
 
@@ -430,8 +450,6 @@ def export_statement(
     for kind, credits in statement["credits"].items():
         for field, value in credits.items():
             writer.writerow([period, kind, field, value])
-    for unit, count in data["provider_units"].items():
-        writer.writerow([period, "provider_units", unit, count])
     return Response(buffer.getvalue(), media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="statement-{period}.csv"', "Cache-Control": "private, no-store",
     })

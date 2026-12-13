@@ -150,6 +150,7 @@ def test_monthly_statement_outbox_and_internal_portfolio(commerce, monkeypatch):
     assert not organization_worker.process_statement_email()
     assert sent[0][0]["to"] == "owner_a@example.com"
     assert f"/organization/institution-a/billing?period={period}" in sent[0][0]["text"]
+    assert "View usage statement</a>" in sent[0][0]["html"]
     assert sent[0][1].startswith("aiin/statement/")
     assert request("GET", f"{path}/statement.csv?period={period}", "owner_b").status_code == 404
     statement = request("GET", f"{path}/statement.csv?period={period}", "owner_a")

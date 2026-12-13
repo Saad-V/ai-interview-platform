@@ -58,7 +58,7 @@ export default function SessionDetailPage() {
 
   if (sessionQuery.isLoading) {
     return (
-      <div className="mx-auto max-w-4xl">
+      <div className="swiss-page report-reading mx-auto max-w-4xl">
         <p className="text-sm text-text-secondary" role="status">Loading interview details…</p>
       </div>
     );
@@ -66,7 +66,7 @@ export default function SessionDetailPage() {
 
   if (sessionQuery.error || !sessionQuery.data) {
     return (
-      <div className="mx-auto max-w-4xl">
+      <div className="swiss-page report-reading mx-auto max-w-4xl">
         <p className="text-sm text-text-secondary" role="alert">
           {sessionQuery.error ? getErrorMessage(sessionQuery.error) : 'Interview details are unavailable.'}
         </p>
@@ -88,7 +88,7 @@ export default function SessionDetailPage() {
   const turns = turnsQuery.data ?? [];
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="swiss-page report-reading mx-auto max-w-4xl">
       <Link className="text-link text-sm" to={backTo}>{backTo.endsWith('/reports') ? '← Reports and feedback' : '← Interview history'}</Link>
       <header className="mt-7 border-b border-border pb-8">
         <p className="eyebrow text-text-muted">
@@ -121,7 +121,7 @@ export default function SessionDetailPage() {
               <p className="eyebrow text-text-muted">
                 {session.report.overall_score === null ? 'Qualitative assessment' : 'Overall score'}
               </p>
-              <p className="editorial mt-2 text-7xl">
+              <p className="report-score">
                 {session.report.overall_score === null ? '—' : Math.round(session.report.overall_score)}
                 {session.report.overall_score !== null && (
                   <span className="ml-2 text-2xl text-text-muted">/100</span>
@@ -177,7 +177,7 @@ export default function SessionDetailPage() {
       )}
 
       <section className="py-8">
-        <p className="eyebrow text-text-muted">Questions and feedback</p>
+        <h2 className="report-section-title">Questions and feedback</h2>
         {turnsQuery.isLoading ? (
           <p className="mt-4 text-sm text-text-secondary" role="status">Loading answers…</p>
         ) : turnsQuery.error ? (
@@ -200,7 +200,7 @@ export default function SessionDetailPage() {
                 <p className="mono text-text-muted">
                   {turn.question_type === 'FOLLOW_UP' ? 'FOLLOW-UP' : `QUESTION ${String(turn.turn_number).padStart(2, '0')}`} · {turn.section_title}
                 </p>
-                <h2 className="editorial mt-3 text-3xl">{turn.question}</h2>
+                <h3 className="report-question mt-3">{turn.question}</h3>
                 <div className="mt-5">
                   <p className="eyebrow text-text-muted">Your answer</p>
                   <p className="mt-2 whitespace-pre-wrap text-sm leading-7 text-text-secondary">
@@ -210,7 +210,7 @@ export default function SessionDetailPage() {
 
                 {turn.evaluation && (
                   <details className="mt-5 border-t border-border pt-4">
-                    <summary className="cursor-pointer text-sm font-medium">
+                    <summary className="report-disclosure text-sm font-medium">
                       View evaluation
                       {turn.evaluation.awarded_score !== null && turn.evaluation.maximum_score !== null
                         ? ` · ${turn.evaluation.awarded_score} / ${turn.evaluation.maximum_score}`

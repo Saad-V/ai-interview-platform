@@ -1,8 +1,10 @@
 import uuid
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from app.models.organization import OrganizationKind
+
+from app.models.organization import OrganizationKind, OrganizationRole
 from app.schemas.organization import JoinCode, Name, StudentName, Website
 
 
@@ -38,6 +40,18 @@ class UserResponse(BaseModel):
     account_type: Literal["legacy", "student", "organization"] = "legacy"
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class AccountWorkspace(BaseModel):
+    id: uuid.UUID
+    name: str
+    role: OrganizationRole
+
+
+class PlatformAccountEntry(UserResponse):
+    display_name: str | None
+    created_at: datetime
+    workspaces: list[AccountWorkspace]
 
 
 class AuthResponse(BaseModel):

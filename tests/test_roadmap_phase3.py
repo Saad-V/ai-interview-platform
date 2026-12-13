@@ -137,6 +137,7 @@ def test_four_fortnightly_rounds_deliver_to_100_students_and_link_imported_resum
     assert organization_worker.process_onboarding_email()
     assert not organization_worker.process_onboarding_email()
     verification = invitation_token(messages[-1], "/accept-invitation")
+    assert "Verify email</a>" in messages[-1]["html"]
     assert verification != token
     assert request("POST", "/auth/invitations/accept", None, json={"token": token}).status_code == 404
     response = request("POST", "/auth/invitations/accept", None, json={"token": verification})
@@ -236,6 +237,8 @@ def test_payg_cross_month_pause_edit_remind_resend_and_cancel(commerce, round_ma
     calendar = base64.b64decode(original["attachments"][0]["content"]).decode()
     assert "DTSTART:20270131T182500Z" in calendar and "DTEND:20270131T185500Z" in calendar
     assert "Review Python project examples." in original["text"]
+    assert "Review Python project examples." in original["html"]
+    assert f'/round-invite#{invitation_token(original, "/round-invite")}"' in original["html"]
     assert request("POST", round_path + "/delivery", "owner_a", json={"operation": "resend"}).json() == {"queued": 1}
     assert request("POST", round_path + "/delivery", "owner_a", json={"operation": "resend"}).json() == {"queued": 0}
     assert organization_worker.process_email()
@@ -243,6 +246,7 @@ def test_payg_cross_month_pause_edit_remind_resend_and_cancel(commerce, round_ma
     clock[0] = datetime.fromisoformat(occurrence["reminder_at"])
     assert organization_worker.process_due_round()
     assert organization_worker.process_email() and organization_worker.process_email()
+    assert all("<h1" in message["html"] and ">Interview reminder</h1>" in message["html"] for message in messages[-2:])
     assert not organization_worker.process_due_round()
     revoked = next(item for item in listed["invitations"] if item["student_record_id"] == other["id"])
     operation = {"operation": "revoke", "invitation_id": revoked["id"]}

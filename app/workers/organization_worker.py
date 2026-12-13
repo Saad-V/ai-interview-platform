@@ -23,6 +23,7 @@ from app.models.user import User
 from app.services.billing import aware, build_invoice, now_utc, organization_lock, periods_ready_to_close, reconcile_organization
 from app.services.campaigns import observed_skills, read_resume_text, save_resume_version
 from app.services.checkout_lifecycle import OPEN_CHECKOUT_STATUSES, expire_due_checkouts
+from app.services.email_templates import action_email
 from app.utils.file_storage import private_document_path
 from app.services.candidate_profile_service import generate_candidate_profile
 from app.services.google_imports import GoogleImportGateway, token_request
@@ -313,7 +314,8 @@ def process_email():
         if invitation.revision != delivery.invitation_revision:
             delivery.status, delivery.encrypted_token = "cancelled", None
             return True
-        subject = settings.email_reminder_subject if delivery.kind == "reminder" else settings.email_invitation_subject
+        reminder = delivery.kind == "reminder"
+        subject = settings.email_reminder_subject if reminder else settings.email_invitation_subject
         if invitation.occurrence_id:
             try:
                 _, occurrence, record, organization = validate_round_invitation(db, invitation, now)
@@ -323,6 +325,7 @@ def process_email():
             message = round_email(
                 occurrence, invitation, record, organization, subject=subject, origin=origin,
                 token=decrypt(invitation.encrypted_token), sender=settings.email_from_address, delivery_id=delivery.id,
+                reminder=reminder,
             )
         else:
             campaign = db.get(Campaign, invitation.campaign_id)
@@ -335,10 +338,18 @@ def process_email():
             message = {
                 "from": settings.email_from_address, "to": student.email,
                 "subject": f"{subject} | {organization.name}".replace("\r", " ").replace("\n", " "),
-                "text": (
-                    f"{organization.name} invited you to {campaign.name}. Sign in with your enrolled account.\n\n"
-                    f"{origin}/invite#{decrypt(delivery.encrypted_token)}\n\n"
-                    f"Expires {invitation.expires_at:%d %B %Y %H:%M} UTC."
+                **action_email(
+                    title="Interview reminder" if reminder else "Interview invitation",
+                    intro=(
+                        f"Your invitation to {campaign.name} from {organization.name} is still open."
+                        if reminder else f"{organization.name} invited you to {campaign.name}."
+                    ),
+                    label="Open interview invitation",
+                    url=f"{origin}/invite#{decrypt(delivery.encrypted_token)}",
+                    note=(
+                        "Sign in with the email address that received this invitation. "
+                        f"This link expires on {aware(invitation.expires_at):%d %B %Y at %H:%M} UTC."
+                    ),
                 ),
                 "tags": [{"name": "aiin_delivery", "value": str(delivery.id)}],
             }
@@ -375,9 +386,11 @@ def process_report_email():
         message = {
             "from": settings.email_from_address, "to": recipient,
             "subject": "Your AiiN interview report is ready",
-            "text": (
-                "Your interview report is ready. Sign in with your interview account to view the full report.\n\n"
-                f"{origin}/sessions/{interview.id}\n"
+            **action_email(
+                title="Your interview report is ready",
+                intro="Sign in with the account you used for your interview to see your feedback.",
+                label="View interview report",
+                url=f"{origin}/sessions/{interview.id}",
             ),
             "tags": [{"name": "aiin_report_delivery", "value": str(delivery.id)}],
         }
@@ -412,6 +425,7 @@ def process_onboarding_email():
                 invite.status, invite.encrypted_token = "cancelled", None
                 return True
             subject = "Verify your email for your interview"
+            title, label = "Verify your interview email", "Verify email"
             context = f"Continue to {occurrence.settings['name']} at {organization.name}. This verification link can be used once."
         elif invite.campaign_id:
             campaign = db.get(Campaign, invite.campaign_id)
@@ -420,12 +434,18 @@ def process_onboarding_email():
                 invite.status, invite.encrypted_token = "cancelled", None
                 return True
             subject = "Your interview invitation"
-            context = f"{organization.name} invited you to {campaign.name}."
+            title, label = "Interview invitation", "Open interview invitation"
+            context = (
+                f"{organization.name} invited you to {campaign.name}. "
+                "Open the invitation to verify your email and continue to interview setup."
+            )
         elif invite.registration:
             subject = "Verify your email to register your organization"
+            title, label = "Finish registering your organization", "Verify organization email"
             context = f"Verify this email address to finish setting up {invite.registration['name']} on AiiN."
         else:
             subject = "Your invitation to join an organization on AiiN"
+            title, label = "Join your organization on AiiN", "Accept team invitation"
             context = f"{organization.name} invited you to join its team."
         invite.status, invite.claimed_at = "sending", now
         invite.attempts += 1
@@ -433,8 +453,11 @@ def process_onboarding_email():
         generation = f"{invite.id.hex}-{invite.token_digest[:16]}"
         message = {
             "from": settings.email_from_address, "to": invite.email, "subject": subject,
-            "text": f"{context}\n\n{origin}/accept-invitation#{decrypt(invite.encrypted_token)}\n\n"
-                        f"This link expires {invite.expires_at:%d %B %Y %H:%M} UTC.",
+            **action_email(
+                title=title, intro=context, label=label,
+                url=f"{origin}/accept-invitation#{decrypt(invite.encrypted_token)}",
+                note=f"This link expires on {aware(invite.expires_at):%d %B %Y at %H:%M} UTC.",
+            ),
             "tags": [{"name": "aiin_onboarding_delivery", "value": generation}],
         }
     status, message_id = send_email(message, idempotency_key=f"aiin/onboarding/{generation}")
@@ -468,8 +491,12 @@ def process_statement_email():
         delivery_id = delivery.id
         message = {
             "from": settings.email_from_address, "to": recipient, "subject": f"AiiN usage statement for {invoice.period}",
-            "text": f"Your usage statement is ready. Open Billing and usage to review your balance and download it.\n\n"
-                    f"{origin}/organization/{organization.slug}/billing?period={invoice.period}\n",
+            **action_email(
+                title="Your usage statement is ready",
+                intro=f"Review the balance and download the {invoice.period} usage statement for {organization.name}.",
+                label="View usage statement",
+                url=f"{origin}/organization/{organization.slug}/billing?period={invoice.period}",
+            ),
             "tags": [{"name": "aiin_statement_delivery", "value": str(delivery_id)}],
         }
     status, message_id = send_email(message, idempotency_key=f"aiin/statement/{delivery_id}")

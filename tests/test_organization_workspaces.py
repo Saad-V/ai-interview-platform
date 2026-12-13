@@ -216,8 +216,16 @@ def test_self_service_signup_codes_and_read_only_account_search(workspaces, monk
     accounts = "/platform/accounts"
     assert request("GET", accounts, "new_owner").status_code == 403
     assert request("GET", accounts, "new_student").status_code == 403
-    assert request("GET", accounts, "platform", params={"q": "OWNER-SELF@EXAMPLE.COM"}).json() == [owner["user"]]
-    assert request("GET", accounts, "platform", params={"q": second["user"]["id"]}).json() == [second["user"]]
+    account, = request("GET", accounts, "platform", params={"q": "OWNER-SELF@EXAMPLE.COM"}).json()
+    assert {key: account[key] for key in owner["user"]} == owner["user"]
+    assert account["workspaces"] == [{"id": org_id, "name": "Open Campus", "role": "owner"}]
+    assert account["created_at"]
+    student_account, = request("GET", accounts, "platform", params={"q": second["user"]["id"]}).json()
+    assert {key: student_account[key] for key in second["user"]} == second["user"]
+    assert request("GET", accounts, "platform", params={"q": "Riya Shah", "account_type": "organization"}).json() == []
+    named_accounts = request("GET", accounts, "platform", params={"q": "Riya Shah", "account_type": "student"}).json()
+    assert str(ids["new_student"]) in {row["id"] for row in named_accounts}
+    assert all(row["account_type"] == "student" for row in named_accounts)
     assert request("POST", accounts, "platform", json={}).status_code == 405
     with Session(engine) as db:
         events = db.scalars(select(OrganizationAuditEvent.action).where(
@@ -242,6 +250,14 @@ def test_student_roster_search_detail_and_academic_permissions(workspaces):
     assert request("PATCH", f"/student/organizations/{organization}/profile", "student_a", json={"semester": 5}).status_code == 422
     assert request("PATCH", member, "owner_a", json={**fields, "semester": 0}).status_code == 422
     assert request("PATCH", member, "owner_a", json=fields).status_code == 200
+    assert request("GET", "/platform/students", "owner_a").status_code == 403
+    student_directory = request("GET", "/platform/students", "platform", params={"q": "1ab24cs015"})
+    assert student_directory.status_code == 200, student_directory.text
+    assert student_directory.headers["Cache-Control"] == "private, no-store"
+    student_result, = student_directory.json()
+    assert student_result["organization_name"] == "Institution a"
+    assert student_result["email"] == "student_a@example.com"
+    assert student_result["semester"] == 4
     assert request("PATCH", f"/student/organizations/{organization}/profile", "student_a", json={
         "skills": "Python", "education": "BE Computer Science",
     }).status_code == 200
@@ -274,6 +290,14 @@ def test_platform_can_remove_restore_and_reactivate_a_workspace(workspaces):
     request, ids, organization, other_organization, engine = workspaces
     session_id = seed_existing_session(engine, ids["student_a"], organization)
     directory = "/platform/organizations"
+    assert request("GET", directory, "owner_a").status_code == 403
+    catalog = request("GET", directory, "platform")
+    assert catalog.status_code == 200, catalog.text
+    assert catalog.headers["Cache-Control"] == "private, no-store"
+    entry = next(row for row in catalog.json() if row["id"] == organization)
+    assert entry["owner_emails"] == ["owner_a@example.com"]
+    assert entry["active_student_count"] == 2
+    assert entry["created_at"]
     resource = f"{directory}/{organization}"
     workspace = f"/organizations/{organization}/dashboard"
     student_report = f"/interview-sessions/{session_id}"
@@ -284,6 +308,7 @@ def test_platform_can_remove_restore_and_reactivate_a_workspace(workspaces):
     all_rows = request("GET", directory + "?include_deleted=true", "platform").json()
     deleted = next(row for row in all_rows if row["id"] == organization)
     assert deleted["deleted_at"] and deleted["active"] is False
+    assert deleted["owner_emails"] == ["owner_a@example.com"]
     assert request("GET", workspace, "owner_a").status_code == 404
     assert request("GET", student_report, "student_a").status_code == 404
     assert request("PATCH", resource, "platform", json={"active": True}).status_code == 404

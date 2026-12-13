@@ -108,7 +108,7 @@ function ImportWizard({ org, userId }: { org: Workspace; userId: string }) {
   const busy = upload.isPending || google.isPending || check.isPending || confirm.isPending;
   const waiting = preview?.filter((row) => row.status === 'review').length ?? 0;
 
-  return <div className="space-y-6">
+  return <div className="swiss-page workspace-tool">
     <Link to={'/organization/' + org.slug + '/students'} className="text-link text-sm">← Students</Link>
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="editorial text-4xl">Import student roster</h1>

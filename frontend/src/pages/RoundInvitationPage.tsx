@@ -31,8 +31,8 @@ export default function RoundInvitationPage() {
     mutationFn: () => api.post('/student/rounds/verify', { token }),
   });
   const round = details.data;
-  return <main className="reading-page mx-auto max-w-2xl">
-    <section className="card space-y-5 p-6 sm:p-8">
+  return <main className="reading-page swiss-page task-page mx-auto max-w-2xl">
+    <section className="auth-panel space-y-6">
       <h1 className="editorial text-4xl">Your interview invitation</h1>
       {!token && <p>Open the interview link from your invitation email.</p>}
       {token && details.isPending && <p role="status">Checking your link…</p>}
@@ -43,7 +43,7 @@ export default function RoundInvitationPage() {
           <h2 className="text-xl font-semibold">{round.title || round.name}</h2>
           <p>{round.role}{round.company && ` · ${round.company}`}</p>
         </div>
-        <dl className="grid gap-3 text-sm sm:grid-cols-2">
+        <dl className="task-facts">
           <div><dt className="font-semibold">Opens</dt><dd>{formatInTimezone(round.opens_at, round.timezone)}</dd></div>
           <div><dt className="font-semibold">Closes</dt><dd>{formatInTimezone(round.closes_at, round.timezone)}</dd></div>
           <div><dt className="font-semibold">Interview duration</dt><dd>{round.duration_minutes} minutes</dd></div>

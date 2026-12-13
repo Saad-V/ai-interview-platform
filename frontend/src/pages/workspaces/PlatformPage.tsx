@@ -17,6 +17,13 @@ type PlatformStats = {
 const fieldsInOrder = ['name', 'kind'] as const;
 type OrganizationField = typeof fieldsInOrder[number];
 type FieldErrors = Partial<Record<OrganizationField, string>>;
+type DirectoryEntry = Organization & { created_at: string; owner_emails: string[]; active_student_count: number };
+const kindLabels: Record<Organization['kind'], string> = {
+  academic: 'Academic institution',
+  company: 'Company',
+  training: 'Training organization',
+};
+const directoryColumns = 'gap-x-3 gap-y-3 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1.3fr)_minmax(0,.75fr)_minmax(0,1fr)_minmax(0,.7fr)_minmax(0,1fr)_minmax(0,1.15fr)_minmax(0,.75fr)]';
 
 export default function PlatformPage() {
   const { user_id, platform_admin, organizations: myWorkspaces } = useWorkspaceContext();
@@ -33,7 +40,7 @@ export default function PlatformPage() {
   const formRef = useRef<HTMLFormElement>(null);
   const organizations = useQuery({
     queryKey, enabled: platform_admin,
-    queryFn: async ({ signal }) => (await api.get<Organization[]>('/platform/organizations', { signal, params: { include_deleted: true } })).data,
+    queryFn: async ({ signal }) => (await api.get<DirectoryEntry[]>('/platform/organizations', { signal, params: { include_deleted: true } })).data,
   });
   const stats = useQuery({
     queryKey: statisticsKey, enabled: platform_admin,
@@ -154,16 +161,18 @@ export default function PlatformPage() {
   if (!platform_admin) return <h1 className="editorial text-4xl">Platform access required</h1>;
 
   const directory = organizations.data ?? [];
+  const searchTerm = search.trim().toLowerCase();
   const visible = directory.filter((organization) => Boolean(organization.deleted_at) === (view === 'deleted')
-    && `${organization.name} ${organization.slug}`.toLowerCase().includes(search.trim().toLowerCase()));
+    && [organization.name, organization.slug, organization.id, organization.website, ...(organization.owner_emails ?? [])]
+      .some((value) => value?.toLowerCase().includes(searchTerm)));
   const workspaceIds = new Set(myWorkspaces.filter((workspace) => workspace.role !== 'student').map(({ id }) => id));
   const changing = save.isPending || lifecycle.isPending;
   return (
-    <div className="space-y-7">
+    <div className="swiss-page workspace-tool">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="editorial text-4xl sm:text-5xl">Platform organizations</h1>
-          <p className="mt-2 text-sm text-text-secondary">Review registered workspaces and manage their availability.</p>
+          <p className="mt-2 text-sm text-text-secondary">Find organizations, their owners, and workspace details.</p>
         </div>
         <Link className="text-link text-sm" to="/platform/accounts">View account directory</Link>
       </header>
@@ -204,8 +213,8 @@ export default function PlatformPage() {
             </button>)}
           </div>
         </div>
-        <label className="block max-w-sm text-sm font-medium">Search organizations
-          <input className={`${fieldClass} mt-1`} type="search" placeholder="Name or workspace slug"
+        <label className="block max-w-md text-sm font-medium">Search organizations
+          <input className={`${fieldClass} mt-1`} type="search" placeholder="Name, owner email, website, slug, or ID"
             value={search} onChange={(event) => setSearch(event.target.value)} />
         </label>
         {view === 'deleted' && <p className="text-sm text-text-secondary">Deleted workspaces are hidden from members. Restore one here to make it available for reactivation.</p>}
@@ -214,14 +223,48 @@ export default function PlatformPage() {
         {organizations.isSuccess && visible.length === 0 && <p className="text-sm text-text-secondary">
           {search.trim() ? 'No organizations match your search.' : view === 'deleted' ? 'No deleted organizations.' : 'No current organizations. Organizations appear here after self-service signup.'}
         </p>}
+        {visible.length > 0 && <p role="status" className="text-sm text-text-secondary">
+          {visible.length.toLocaleString()} {visible.length === 1 ? 'organization' : 'organizations'}
+        </p>}
+        {visible.length > 0 && <div aria-hidden="true" className={`${directoryColumns} hidden border-b border-border pb-3 text-sm font-semibold text-text-secondary xl:grid`}>
+          <span>Organization</span><span>Owner email</span><span>Status</span><span>Website</span>
+          <span>Created</span><span>Workspace ID</span><span>Institution details</span><span>Manage</span>
+        </div>}
         <ul className="divide-y divide-border">
-          {visible.map((org) => <li className="py-4" key={org.id}>
-            <div className="flex flex-wrap items-start justify-between gap-3">
+          {visible.map((org) => <li className="py-5" key={org.id}>
+            <div className={`grid sm:grid-cols-2 ${directoryColumns}`}>
               <div className="min-w-0">
-                <p className="break-words font-medium">{org.name}</p>
-                <p className="break-words text-sm text-text-secondary">{org.slug} · {org.deleted_at ? 'Deleted' : org.active ? 'Active' : 'Suspended'}</p>
+                <h3 className="font-semibold">{org.name}</h3>
+                <p className="text-sm text-text-secondary">{kindLabels[org.kind]}</p>
+                <p className="text-sm text-text-secondary">{org.slug}</p>
               </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+              <div className="min-w-0 text-sm">
+                <p className="font-medium text-text-secondary xl:sr-only">Owner email</p>
+                {org.owner_emails?.length ? <ul>
+                  {org.owner_emails.map((email) => <li key={email}>{email}</li>)}
+                </ul> : <p className="text-text-secondary">No active owner</p>}
+              </div>
+              <div className="text-sm">
+                <p className="font-medium">{org.deleted_at ? 'Deleted' : org.active ? 'Active' : 'Suspended'}</p>
+                <p className="text-text-secondary">{org.active_student_count?.toLocaleString() ?? '—'} active students</p>
+              </div>
+              <p className="min-w-0 text-sm">
+                <span className="block font-medium text-text-secondary xl:sr-only">Website</span>
+                <span className="text-text-secondary">{org.website || 'Not provided'}</span>
+              </p>
+              <p className="text-sm">
+                <span className="block font-medium text-text-secondary xl:sr-only">Created</span>
+                {org.created_at ? <time dateTime={org.created_at}>{new Date(org.created_at).toLocaleDateString(undefined, { dateStyle: 'medium' })}</time> : 'Unavailable'}
+              </p>
+              <p className="min-w-0 text-sm">
+                <span className="block font-medium text-text-secondary xl:sr-only">Workspace ID</span>
+                <span className="text-text-secondary [overflow-wrap:anywhere]">{org.id}</span>
+              </p>
+              <p className="min-w-0 text-sm">
+                <span className="block font-medium text-text-secondary xl:sr-only">Institution details</span>
+                <span className="whitespace-pre-wrap text-text-secondary">{org.institution_details || 'Not provided'}</span>
+              </p>
+              <div className="flex flex-wrap items-start content-start gap-x-3 gap-y-2 text-sm">
                 {org.deleted_at
                   ? <button className="text-link" type="button" disabled={changing} onClick={() => lifecycle.mutate({ organization: org, action: 'restore' })}>Restore</button>
                   : <>

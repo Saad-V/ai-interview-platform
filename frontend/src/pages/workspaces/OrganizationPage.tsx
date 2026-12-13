@@ -29,14 +29,15 @@ export default function OrganizationPage({ section = 'overview' }: { section?: S
     return <h1 className="editorial text-4xl">Organization page unavailable</h1>;
   }
   const base = `/organization/${org.slug}`;
-  return <div className="space-y-5" key={`${access.user_id}:${org.id}:${section}`}>
+  return <div className="swiss-page workspace-tool" key={`${access.user_id}:${org.id}:${section}`}>
     {section !== 'overview' && <Link to={base} className="text-link text-sm">← {org.name}</Link>}
-    <h1 className="editorial text-4xl sm:text-5xl">{section === 'overview' ? org.name
-      : { students: 'Students and cohorts', team: 'Team and settings', settings: 'Organization settings', reports: 'Results and reports' }[section]}</h1>
-    {section === 'students' && <nav className="flex flex-wrap gap-2" aria-label="Student tools">
-      <Link className="secondary-action" to={`${base}/cohorts`}>Cohorts</Link>
-      <Link className="secondary-action" to={`${base}/imports`}>Import students</Link>
-    </nav>}
+    <header className="flex flex-wrap justify-between gap-4">
+      <h1 className="editorial">{section === 'overview' ? org.name
+        : { students: 'Students and cohorts', team: 'Team and settings', settings: 'Organization settings', reports: 'Results and reports' }[section]}</h1>
+      {section === 'students' && <nav className="flex flex-wrap gap-2" aria-label="Student tools">
+        <Link className="secondary-action" to={`${base}/cohorts`}>Cohorts</Link>
+      </nav>}
+    </header>
     {section === 'team' && org.role === 'owner' && <Link className="text-link text-sm" to={`${base}/settings`}>Organization settings</Link>}
     {section === 'settings' && <Link className="text-link text-sm" to={`${base}/team`}>Team members</Link>}
     {section === 'overview' && <Overview org={org} userId={access.user_id} />}

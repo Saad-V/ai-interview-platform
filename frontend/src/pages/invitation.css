@@ -116,24 +116,12 @@
   font-weight: 600;
 }
 
-.invitation-controls {
-  display: grid;
-  align-items: end;
-  gap: .5rem;
-}
-
 .invitation-setup .field-control {
   border-radius: 4px;
 }
 
 .invitation-setup select {
   text-overflow: ellipsis;
-}
-
-.invitation-setup input::file-selector-button {
-  margin-inline-end: .625rem;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .invitation-secondary {
@@ -240,7 +228,6 @@
 }
 
 @media (min-width: 32rem) {
-  .invitation-controls,
   .invitation-microphone,
   .invitation-footer {
     grid-template-columns: minmax(0, 1fr) auto;

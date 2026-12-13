@@ -95,12 +95,11 @@ const answers = [
 
 export default function SampleReportPage() {
   return (
-    <main className="reading-page mx-auto min-h-dvh max-w-4xl">
+    <main className="reading-page swiss-page report-reading mx-auto min-h-dvh max-w-4xl">
       <Link className="text-link text-sm" to="/">← Back to AiiN</Link>
 
       <header className="mt-7 border-b border-border pb-8">
-        <p className="eyebrow text-text-muted">Sample interview report</p>
-        <h1 className="editorial mt-3 text-5xl sm:text-6xl">Session summary</h1>
+        <h1 className="editorial mt-3 text-5xl sm:text-6xl">Sample interview report</h1>
         <p className="mt-3 text-sm text-text-secondary">
           Monday, 12 October 2026 at 23:49 · 10 minutes · 4 answers
         </p>
@@ -113,7 +112,7 @@ export default function SampleReportPage() {
       <section className="grid gap-8 border-b border-border py-8 sm:grid-cols-[0.7fr_1.3fr] sm:items-center">
         <div>
           <p className="eyebrow text-text-muted">Overall score · legacy AI estimate</p>
-          <p className="editorial mt-2 text-7xl">
+          <p className="report-score">
             88<span className="ml-2 text-2xl text-text-muted">/100</span>
           </p>
         </div>
@@ -152,18 +151,18 @@ export default function SampleReportPage() {
       </section>
 
       <section className="py-8">
-        <p className="eyebrow text-text-muted">Questions and feedback</p>
+        <h2 className="report-section-title">Questions and feedback</h2>
         <ol className="mt-4 divide-y divide-border border-y border-border">
           {answers.map((answer) => (
             <li className="py-6" key={answer.number}>
               <p className="mono text-text-muted">QUESTION {answer.number} · {answer.section}</p>
-              <h2 className="editorial mt-3 text-3xl">{answer.question}</h2>
+              <h3 className="report-question mt-3">{answer.question}</h3>
               <div className="mt-5">
                 <p className="eyebrow text-text-muted">Answer overview</p>
                 <p className="mt-2 text-sm leading-7 text-text-secondary">{answer.excerpt}</p>
               </div>
               <details className="mt-5 border-t border-border pt-4">
-                <summary className="cursor-pointer text-sm font-medium">
+                <summary className="report-disclosure text-sm font-medium">
                   View evaluation · legacy score {answer.score}
                 </summary>
                 <div className="mt-4 space-y-4">
@@ -196,7 +195,7 @@ export default function SampleReportPage() {
       </section>
 
       <div className="border-t border-border pt-7">
-        <Link className="primary-action" to="/register">Start an interview</Link>
+        <Link className="primary-action" to="/register">Register an organization</Link>
       </div>
     </main>
   );

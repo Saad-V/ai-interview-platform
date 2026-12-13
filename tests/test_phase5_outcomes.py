@@ -222,6 +222,7 @@ def test_ready_report_is_emailed_even_when_student_skips_feedback(workspaces, mo
     assert keys[0] == keys[1]
     assert messages[0]["to"] == "student_a@example.com"
     assert f"https://interviews.example.com/sessions/{session_id}" in messages[0]["text"]
+    assert "View interview report</a>" in messages[0]["html"]
     assert "Interrupt priority" not in messages[0]["text"]
 
     webhook = resend_event(request, "email.delivered", "fixture-report-message", tags=messages[0]["tags"])

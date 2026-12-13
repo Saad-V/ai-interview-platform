@@ -63,6 +63,19 @@ def live_session(commerce, monkeypatch):
     return request, engine, session_id, path, question
 
 
+def test_section_progress_survives_reordered_json_keys():
+    from app.services.interview_runtime.state import create_initial_runtime_state, question_response
+
+    state = create_initial_runtime_state([{
+        "question_id": "INTRODUCTION-01", "section_category": "INTRODUCTION",
+        "section_title": "Introduction", "question": "Tell me about yourself.",
+    }])
+    state["section_totals"] = {"PROJECTS": 1, "INTRODUCTION": 1}
+    state["total_main_questions"] = 2
+    response = question_response(state, action="START")
+    assert response.sections == [("INTRODUCTION", 0, 1), ("PROJECTS", 0, 1)]
+
+
 def request_body(question, **changes):
     return {
         "answer": "I used a small unit test to verify the result.",
@@ -243,8 +256,10 @@ def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, 
             socket.send_json({"ticket": token, "language": language})
             assert socket.receive_json() == {"type": "ready"}
             socket.send_bytes(bytes(3200))
+            assert socket.receive_json() == {"type": "speech_start"}
             assert socket.receive_json() == {"type": "partial", "text": partial}
             socket.send_text("end")
+            assert socket.receive_json() == {"type": "speech_end"}
             assert socket.receive_json() == {"type": "final", "text": final}
             assert socket.receive_json() == {"type": "ended"}
     finally:

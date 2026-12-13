@@ -7,14 +7,19 @@ import { type Access, type Workspace } from '../../services/workspace';
 import OrganizationSetupChecklist from './OrganizationSetupChecklist';
 
 type NavigationLink = { to: string; label: string; icon: LucideIcon; end?: boolean; related?: string[] };
-const platformLinks: NavigationLink[] = [
-  { to: '/platform/overview', label: 'Overview', icon: LayoutGrid },
-  { to: '/platform', label: 'Organizations', icon: Building2, end: true },
-  { to: '/platform/accounts', label: 'Accounts', icon: Users },
-  { to: '/platform/billing', label: 'Billing', icon: Wallet },
-  { to: '/platform/plans', label: 'Plans and pricing', icon: CreditCard },
-  { to: '/platform/usage', label: 'Usage', icon: ClipboardList },
-  { to: '/platform/operations', label: 'Operations', icon: Shield },
+const platformGroups: NavigationLink[][] = [
+  [
+    { to: '/platform/overview', label: 'Overview', icon: LayoutGrid },
+    { to: '/platform', label: 'Organizations', icon: Building2, end: true },
+    { to: '/platform/accounts', label: 'Accounts', icon: Users },
+    { to: '/platform/students', label: 'Students', icon: GraduationCap },
+  ],
+  [
+    { to: '/platform/billing', label: 'Billing', icon: Wallet },
+    { to: '/platform/plans', label: 'Plans and pricing', icon: CreditCard },
+    { to: '/platform/usage', label: 'Usage', icon: ClipboardList },
+  ],
+  [{ to: '/platform/operations', label: 'Operations', icon: Shield }],
 ];
 
 function organizationLinks(org: Workspace): NavigationLink[] {
@@ -47,41 +52,39 @@ function studentLinks(org?: Workspace): NavigationLink[] {
 export default function WorkspaceSidebar({ access, onNavigate, checklistDismissed, onChecklistDismissedChange }: {
   access?: Access; onNavigate?: () => void; checklistDismissed: boolean; onChecklistDismissedChange: (dismissed: boolean) => void;
 }) {
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
+  if (!access) return null;
+
   const [, area, slug] = pathname.split('/');
-  const staff = access?.organizations.filter((org) => org.role !== 'student') ?? [];
-  const students = access?.organizations.filter((org) => org.role === 'student') ?? [];
+  const staff = access.organizations.filter((org) => org.role !== 'student');
+  const students = access.organizations.filter((org) => org.role === 'student');
   const organization = staff.find((org) => org.slug === slug);
   const student = students.find((org) => org.slug === slug) ?? students[0];
-  const platform = area === 'platform' && access?.platform_admin;
-  const canSwitch = Boolean(access?.platform_admin || (access?.organizations.length ?? 0) > 1);
-  const inDirectory = area === 'workspaces';
-  const context = inDirectory ? 'Workspaces' : platform ? 'Platform administration'
+  const platform = area === 'platform' && access.platform_admin;
+  const canSwitch = access.platform_admin || access.organizations.length > 1;
+  const context = platform ? 'Platform administration'
     : area === 'organization' && organization ? organization.name : student?.name ?? 'Student portal';
-  const links = inDirectory ? [] : platform ? platformLinks : area === 'organization' && organization
-    ? organizationLinks(organization) : studentLinks(student);
-  return <nav aria-label="Portal navigation" className="space-y-5 px-4 pb-6 pt-6">
-    <div className="space-y-2">
-      <p className="px-3 font-semibold [overflow-wrap:anywhere]">{context}</p>
-      {canSwitch && !inDirectory && <Link className="secondary-action w-full" to="/workspaces/switch"
-        state={{ from: pathname }} onClick={onNavigate}>
-        <ArrowLeftRight size={17} aria-hidden="true" /> Switch workspace
-      </Link>}
-    </div>
-    <ul className="space-y-1">
+  const groups = platform ? platformGroups : [area === 'organization' && organization ? organizationLinks(organization) : studentLinks(student)];
+  return <nav aria-label="Portal navigation" className="workspace-sidebar">
+    {canSwitch ? <Link className="workspace-context workspace-context-switch" to="/workspaces/switch"
+      state={{ from: pathname + search + hash }} onClick={onNavigate}>
+      <span className="workspace-context-name">{context}</span>
+      <span className="workspace-context-action">Switch workspace</span>
+      <ArrowLeftRight size={17} aria-hidden="true" />
+    </Link> : <p className="workspace-context workspace-context-name">{context}</p>}
+    {groups.map((links) => <ul className="workspace-sidebar-group" key={links[0].to}>
       {links.map(({ to, label, icon: Icon, end, related }) => {
         const active = matchPath({ path: to, end: end ?? false }, pathname)
           || related?.some((path) => matchPath({ path, end: false }, pathname));
         return <li key={to}>
           <Link to={to} onClick={onNavigate} aria-current={active ? pathname === to ? 'page' : 'location' : undefined}
-            className={`workspace-row flex min-h-11 items-center gap-3 rounded-md border-l-2 px-3 py-2 text-sm no-underline ${active
-              ? 'border-primary bg-primary-muted font-semibold text-text-primary' : 'border-transparent text-text-secondary'}`}>
+            className="workspace-sidebar-link">
             <Icon size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />{label}
           </Link>
         </li>;
       })}
-    </ul>
-    {area === 'organization' && organization && access && <OrganizationSetupChecklist key={`${access.user_id}:${organization.id}`}
+    </ul>)}
+    {area === 'organization' && organization && <OrganizationSetupChecklist key={`${access.user_id}:${organization.id}`}
       org={organization} userId={access.user_id} dismissed={checklistDismissed} onDismissedChange={onChecklistDismissedChange} onNavigate={onNavigate} />}
   </nav>;
 }

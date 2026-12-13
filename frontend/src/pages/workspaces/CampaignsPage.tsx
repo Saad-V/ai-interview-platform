@@ -156,7 +156,7 @@ function Campaigns({ organization, userId, campaignId }: { organization: Workspa
   const visiblePrograms = campaigns.data?.filter((entry) => programFilter === 'all'
     || (entry.status === 'active' && entry.schedule_paused ? 'paused' : entry.status) === programFilter);
   const names = new Map(invitations.data?.map(({ student }) => [student.id, student.name || student.number || student.email]));
-  return <div className="space-y-6">
+  return <div className="swiss-page workspace-tool">
     <Link className="text-link text-sm" to={campaignId ? directory : `/organization/${organization.slug}`}>
       ← {campaignId ? 'All programs' : organization.name}
     </Link>

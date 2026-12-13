@@ -15,6 +15,8 @@ def send_mailpit(message, *, idempotency_key):
     email["Subject"] = message["subject"]
     email["Message-ID"] = f"<{message_id}>"
     email.set_content(message["text"])
+    if message.get("html"):
+        email.add_alternative(message["html"], subtype="html")
     for attachment in message.get("attachments", []):
         filename = attachment["filename"]
         content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"

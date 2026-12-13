@@ -35,7 +35,7 @@ export default function SessionHistoryPage() {
   const sessions = historyQuery.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="swiss-page report-reading mx-auto max-w-4xl">
       <header className="flex flex-wrap items-end justify-between gap-6 border-b border-border pb-8">
         <div>
           <h1 className="editorial mt-3 text-5xl sm:text-6xl">Interview history</h1>

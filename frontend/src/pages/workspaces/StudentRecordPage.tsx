@@ -69,7 +69,7 @@ function StudentRecord({ organization, studentId, userId }: { organization: Work
     ['Professional profile', student.professional_url],
   ] as const).filter(([, value]) => value) : [];
 
-  return <div className="space-y-5">
+  return <div className="swiss-page workspace-tool">
     <Link to={`/organization/${organization.slug}/students`} state={location.state as StudentRosterLocation | null}
       className="text-link text-sm">← Back to student roster</Link>
     {details.isPending && <p role="status" className="text-sm">Loading student record…</p>}

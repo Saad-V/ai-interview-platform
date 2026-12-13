@@ -4,7 +4,7 @@ import hmac
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
 import fitz
@@ -26,9 +26,46 @@ from app.models.user import User
 from app.services.billing import now_utc, reconcile_organization
 from app.services.integration_secrets import decrypt, encrypt
 from app.services.google_imports import SCOPES
-from app.services.usage_meter import UsageScope, record_provider_usage, track_usage
+from app.services.usage_meter import UsageScope, record_metered_usage, record_provider_usage, track_usage
 from app.workers import organization_worker
 from test_organization_workspaces import workspace_engine, workspaces  # noqa: F401
+
+
+def test_sarvam_usage_costs_follow_model_and_unit(commerce, monkeypatch):
+    request, _, org, _, engine = commerce
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 13, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr("app.services.usage_meter.datetime", FrozenDateTime)
+    monkeypatch.setattr(settings, "sarvam_speech_pricing_plan", "payg")
+    # A custom speech rate exceeds the previous 32-bit limit and takes precedence.
+    response = request("POST", "/platform/billing/provider-rates", "platform", json={
+        "model": "bulbul:v3", "unit": "tts_characters", "price_microrupees": 2_850_000_000,
+        "effective_at": "2026-12-01T00:00:00Z",
+    })
+    assert response.status_code == 201, response.text
+    with track_usage(UsageScope(organization_id=uuid.UUID(org))):
+        record_metered_usage("sarvam-105b-conversations", {
+            "input_tokens": 1000, "cached_input_tokens": 1000, "output_tokens": 1000, "reasoning_tokens": 50,
+        }, "response", "text")
+        record_metered_usage("saaras:v4", {"stt_seconds": 60}, "response", "stt")
+        record_metered_usage("bulbul:v4-flash", {"tts_characters": 1000}, "response", "flash")
+        record_metered_usage("bulbul:v3", {"tts_characters": 1000}, "response", "v3")
+        record_metered_usage("saaras:v4", {"stt_seconds": 60}, "timeout", "unconfirmed", confirmed=False)
+    with Session(engine) as db:
+        receipts = {row.provider_request_id: row for row in db.scalars(select(ProviderUsage))}
+        assert receipts["text"].cost_nanorupees == 35_250_000
+        assert receipts["stt"].cost_nanorupees == 490_000_000
+        assert receipts["flash"].cost_nanorupees == 2_000_000_000
+        assert receipts["v3"].cost_nanorupees == 2_850_000_000
+        assert receipts["unconfirmed"].cost_nanorupees is None
+        assert receipts["v3"].rate_snapshot["tts_characters"]["id"] == response.json()["id"]
+    # Receipt timestamps come from the database, so use the current report month.
+    summary = request("GET", f"/platform/billing/organizations/{org}/summary", "platform").json()
+    assert summary["provider_cost_by_model"]["saaras:v4"] == {"cost_nanorupees": 490_000_000, "unpriced_requests": 1}
 
 
 @pytest.fixture
@@ -225,6 +262,7 @@ def test_email_onboarding_links_staff_and_unregistered_student_without_account_i
     assert organization_worker.process_onboarding_email() and not organization_worker.process_onboarding_email()
     assert sends[0]["to"] == target
     assert f"https://aiin.example.com/accept-invitation#{staff_token}" in sends[0]["text"]
+    assert "Accept team invitation</a>" in sends[0]["html"]
     with Session(engine) as db:
         assert db.get(OrganizationInvitation, uuid.UUID(invite_id)).status == "delivered"
     assert request("POST", signup + "/accept", None, json={"token": staff_token, "password": "staff-fixture-password"}).status_code == 200
@@ -258,9 +296,23 @@ def test_email_onboarding_links_staff_and_unregistered_student_without_account_i
     result = request("POST", base + "/invitations", "owner_a", json={"student_ids": [student["id"]]})
     assert result.json() == {"queued": 1, "already_exists": 0}
     interview_token = token_for(email)
+    assert organization_worker.process_onboarding_email()
+    assert sends[-1]["to"] == email
+    assert "Open interview invitation</a>" in sends[-1]["html"]
+    assert f'href="https://aiin.example.com/accept-invitation#{interview_token}"' in sends[-1]["html"]
     result = request("POST", signup + "/accept", None, json={"token": interview_token, "password": "student-fixture-password"})
     assert result.status_code == 200, result.text
     assert result.json()["destination"] == "/invite"
+    owner_email = "new-registration@example.com"
+    registration = request("POST", "/auth/register/organization", None, json={
+        "email": owner_email, "organization_name": "Example Campus", "organization_kind": "academic",
+    })
+    assert registration.status_code == 202, registration.text
+    registration_token = token_for(owner_email)
+    assert organization_worker.process_onboarding_email()
+    assert sends[-1]["to"] == owner_email
+    assert "Verify organization email</a>" in sends[-1]["html"]
+    assert f'href="https://aiin.example.com/accept-invitation#{registration_token}"' in sends[-1]["html"]
     ids["new_candidate"] = uuid.UUID(result.json()["user"]["id"])
     accepted = request("POST", "/student/invitations/open", "new_candidate", json={"token": interview_token})
     assert accepted.status_code == 200 and accepted.json()["organization_id"] == a
@@ -450,6 +502,17 @@ def test_payg_usage_limit_and_invoice_exports(commerce, monkeypatch, tmp_path):
     path = f"/organizations/{a}/billing/invoices/{invoice['id']}"
     assert request("GET", path + "/csv", "owner_b").status_code == 404
     assert "1.30" in request("GET", path + "/csv", "owner_a").text
+    statement = request("GET", f"/organizations/{a}/billing/statement.csv?period={period}", "owner_a")
+    assert statement.status_code == 200, statement.text
+    assert "billable_interviews,1" in statement.text
+    assert "input_tokens" not in statement.text
+    provider_usage = f"/platform/billing/organizations/{a}/usage"
+    assert request("GET", provider_usage, "owner_a", params={"period": period}).status_code == 403
+    monthly_receipts = request("GET", provider_usage, "platform", params={"period": period})
+    assert monthly_receipts.status_code == 200, monthly_receipts.text
+    assert len(monthly_receipts.json()) == 1
+    assert request("GET", provider_usage, "platform", params={"period": "2099-11"}).json() == []
+    assert request("GET", provider_usage, "platform", params={"period": period, "unpriced_only": True}).json() == []
     with fitz.open(stream=request("GET", path + "/pdf", "owner_a").content, filetype="pdf") as invoice_pdf:
         assert "INR 1.30" in invoice_pdf[0].get_text()
         invoice_pdf[0].get_pixmap().save(tmp_path / "invoice.png")
@@ -550,6 +613,8 @@ def test_google_oauth_browser_binding_and_resend_tracking(commerce, monkeypatch)
     assert organization_worker.process_email()
     assert not organization_worker.process_email()
     assert len(sent) == 1 and f"/invite#{token}" in sent[0]["text"]
+    assert f'/invite#{token}"' in sent[0]["html"]
+    assert "Open interview invitation</a>" in sent[0]["html"]
     assert resend_event(request, "email.delivered", "message-fixture", tampered=True).status_code == 401
     assert resend_event(request, "email.delivered", "message-fixture", stale=True).status_code == 401
     for _ in range(2):

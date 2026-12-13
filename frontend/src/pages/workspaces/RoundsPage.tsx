@@ -158,7 +158,7 @@ function RoundForm({ endpoint, campaign, round, planning, onClose, onSaved }: {
         <p>{preview.data.available ? 'Capacity is available for all selected rounds.' : preview.data.reason}</p>
         <ul className="mt-2 max-h-32 space-y-1 overflow-auto text-sm">
           {preview.data.rounds.map((item) => <li key={item.id}>
-            Round {item.number} opens {formatInTimezone(item.opens_at, item.timezone)}
+            Round {item.number} opens {formatInTimezone(item.opens_at, item.timezone, { showTimeZone: true })}
           </li>)}
         </ul>
       </div>}
@@ -186,7 +186,7 @@ function RoundCard({ round, paused, busy, students, onEdit, onAction }: {
     </div>
     <dl className="grid gap-3 text-sm sm:grid-cols-3">
       {([['Invitation release', round.release_at], ['Opens', round.opens_at], ['Closes', round.closes_at]] as const).map(([label, value]) =>
-        <div key={label}><dt className="font-medium">{label}</dt><dd>{formatInTimezone(value, round.timezone)}</dd></div>)}
+        <div key={label}><dt className="font-medium">{label}</dt><dd>{formatInTimezone(value, round.timezone, { showTimeZone: true })}</dd></div>)}
     </dl>
     {round.generated > 0 && <div className="space-y-1 text-sm">
       <p>{round.generated} of {round.participant_ids.length} invitations generated
@@ -257,7 +257,7 @@ export default function RoundsPage() {
   function delivery(round: Round, operation: DeliveryOperation, invitationId?: string) {
     action.mutate({ path: `/rounds/${round.id}/delivery`, payload: { operation, invitation_id: invitationId } });
   }
-  return <div className="space-y-5">
+  return <div className="swiss-page workspace-tool">
     <Link className="text-link" to={back}>← {campaign.data?.name ?? 'Program'}</Link>
     <header className="flex flex-wrap items-start justify-between gap-3">
       <h1 className="editorial text-4xl">Scheduled rounds</h1>

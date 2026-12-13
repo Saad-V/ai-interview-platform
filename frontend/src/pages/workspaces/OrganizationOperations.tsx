@@ -67,7 +67,7 @@ export default function OrganizationOperations({ org, userId, totalStudents }: {
           <ul className="divide-y divide-border">{data.rounds.map((round) => <li className="py-2 text-sm" key={round.id}>
             <Link className="text-link font-medium" to={`${base}/campaigns/${round.campaign_id}/rounds`}>
               {round.title || `${round.program} · Round ${round.number}`}</Link>
-            <p className="text-text-secondary">{formatInTimezone(round.opens_at, round.timezone)}</p>
+            <p className="text-text-secondary">{formatInTimezone(round.opens_at, round.timezone, { showTimeZone: true })}</p>
           </li>)}</ul>
         </section>
         <section className="section-rule space-y-2">

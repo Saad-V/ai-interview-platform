@@ -54,7 +54,7 @@ export default function PlatformPlansPage() {
 
   if (!platform_admin) return <h1 className="editorial text-4xl">Platform access required</h1>;
 
-  return <div className="space-y-6">
+  return <div className="swiss-page workspace-tool">
     <header className="flex flex-wrap items-center justify-between gap-4">
       <h1 className="editorial text-4xl">Plans and pricing</h1>
       <button type="button" className={buttonClass} onClick={() => {

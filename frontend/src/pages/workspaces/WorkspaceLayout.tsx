@@ -3,6 +3,7 @@ import { Menu, X } from 'lucide-react';
 import { matchPath, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { errorMessage, useWorkspaceAccess, useWorkspaceContext, type Access } from '../../services/workspace';
 import WorkspaceSidebar from './WorkspaceSidebar';
+import './workspace-navigation.css';
 
 export function ActionError({ error }: { error: unknown }) {
   return error ? <p className="action-error" role="alert">{errorMessage(error)}</p> : null;
@@ -63,6 +64,8 @@ export default function WorkspaceLayout() {
   }
 
   const isHistory = pathname === '/sessions' || pathname.startsWith('/sessions/');
+  const hasNavigation = !matchPath('/workspaces/*', pathname);
+  const locationLabel = workspaceLocationLabel(pathname, access.data);
 
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 64rem)');
@@ -82,13 +85,13 @@ export default function WorkspaceLayout() {
   }, [pathname]);
 
   return (
-    <div className="workspace-frame min-h-dvh lg:grid lg:grid-cols-[15.5rem_minmax(0,1fr)]">
+    <div className={`workspace-frame min-h-dvh${hasNavigation ? ' workspace-frame-with-navigation' : ''}`}>
       <a href="#workspace-content" className="skip-link">Skip to content</a>
-      <aside className="hidden border-r border-border bg-surface lg:sticky lg:top-[var(--nav-height)] lg:block lg:h-[calc(100dvh-var(--nav-height))] lg:self-start lg:overflow-y-auto">
+      {hasNavigation && <aside className="workspace-sidebar-rail">
         <WorkspaceSidebar access={access.data} checklistDismissed={Boolean(checklistDismissed)} onChecklistDismissedChange={setChecklistDismissed} />
-      </aside>
-      <div className="sticky top-[var(--nav-height)] z-30 flex min-h-14 items-center gap-3 border-b border-border bg-background px-4 lg:hidden">
-        <button ref={menuTrigger} type="button" className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-2 text-sm font-semibold hover:bg-primary-muted"
+      </aside>}
+      {hasNavigation && <div className="workspace-mobile-bar">
+        <button ref={menuTrigger} type="button" className="workspace-menu-trigger"
           aria-controls={dialogId} aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => {
             menuOpenedAt.current = pathname;
             dialog.current?.showModal();
@@ -96,10 +99,12 @@ export default function WorkspaceLayout() {
           }}>
           <Menu size={18} aria-hidden="true" /> Menu
         </button>
-        <p className="truncate text-sm font-medium text-text-secondary">{workspaceLocationLabel(pathname, access.data)}</p>
-      </div>
+        <p className="min-w-0 truncate text-sm font-medium text-text-secondary" title={locationLabel}>
+          {locationLabel}
+        </p>
+      </div>}
       <dialog ref={dialog} id={dialogId} aria-label="Workspace menu"
-        className="dialog-panel fixed inset-y-0 left-0 right-auto m-0 h-dvh max-h-none w-80 max-w-[90vw] overflow-y-auto overscroll-contain border-r border-border bg-background p-0 text-text-primary backdrop:bg-black/45"
+        className="workspace-drawer"
         onClose={() => {
           setMenuOpen(false);
           if (menuOpenedAt.current === pathname && menuTrigger.current?.offsetParent) {
@@ -109,14 +114,14 @@ export default function WorkspaceLayout() {
           if (event.target === event.currentTarget) event.currentTarget.close();
         }}>
         <div className="min-h-full">
-          <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-background px-4 py-2">
+          <div className="workspace-drawer-heading">
             <p className="font-semibold">Workspace menu</p>
             <button type="button" aria-label="Close menu" className="icon-control" onClick={() => dialog.current?.close()}>
               <X size={20} aria-hidden="true" />
             </button>
           </div>
-          <WorkspaceSidebar access={access.data} onNavigate={() => dialog.current?.close()}
-            checklistDismissed={Boolean(checklistDismissed)} onChecklistDismissedChange={setChecklistDismissed} />
+          {hasNavigation && <WorkspaceSidebar access={access.data} onNavigate={() => dialog.current?.close()}
+            checklistDismissed={Boolean(checklistDismissed)} onChecklistDismissedChange={setChecklistDismissed} />}
         </div>
       </dialog>
       <main ref={content} id="workspace-content" tabIndex={-1} className="workspace-main mx-auto w-full min-w-0 max-w-7xl">

@@ -83,9 +83,15 @@ export function useSpeechRecognition() {
     };
     recognition.onerror = ({ error }) => {
       if (error === "aborted") return;
-      onError(error === "not-allowed"
-        ? "Allow microphone access in your browser, then try recording again."
-        : "Browser transcription stopped. Select Start microphone to try again.");
+      const messages: Record<string, string> = {
+        "not-allowed": "Allow microphone access in your browser, then try speaking again.",
+        "service-not-allowed": "Your browser blocked speech recognition. Check its speech permissions.",
+        "no-speech": "No speech detected. Check the microphone input and try speaking again.",
+        "audio-capture": "Your microphone is unavailable. Check its connection and permissions.",
+        "network": "The browser speech service is unreachable. Check your connection and retry.",
+        "language-not-supported": "Select another speech language in Audio settings.",
+      };
+      onError(messages[error] ?? "Browser transcription stopped. Open Audio settings and select Reconnect.");
     };
     recognition.onend = () => {
       if (active.current === recognition) {

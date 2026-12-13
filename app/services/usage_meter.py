@@ -8,6 +8,9 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import select
 
+from app.core.config import settings
+from app.services.sarvam_pricing import PRICING_URL, published_rate
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,11 +95,16 @@ def record_metered_usage(
                     ProviderRate.provider == "sarvam", ProviderRate.model == model, ProviderRate.unit == unit,
                     ProviderRate.effective_at <= now,
                 ).order_by(ProviderRate.effective_at.desc()).limit(1))
-                if rate is None:
-                    priced = False
-                    continue
-                rates[unit] = {"id": str(rate.id), "microrupees_per_million": rate.price_microrupees}
-                numerator += Decimal(str(count)) * rate.price_microrupees
+                if rate is not None:
+                    price = rate.price_microrupees
+                    rates[unit] = {"id": str(rate.id), "microrupees_per_million": price}
+                else:
+                    price = published_rate(model, unit, now, settings.sarvam_speech_pricing_plan)
+                    if price is None:
+                        priced = False
+                        continue
+                    rates[unit] = {"source": PRICING_URL, "microrupees_per_million": price}
+                numerator += Decimal(str(count)) * price
             db.add(ProviderUsage(
                 organization_id=data.organization_id, student_id=data.student_id, campaign_id=data.campaign_id,
                 session_id=data.session_id, operation=data.operation, provider="sarvam", model=model,

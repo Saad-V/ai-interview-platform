@@ -3,6 +3,7 @@ import re
 from datetime import timezone
 
 from app.services.billing import aware
+from app.services.email_templates import action_email
 from app.services.program_rounds import zone
 
 
@@ -33,7 +34,7 @@ def calendar_attachment(occurrence, invitation, organization):
     return {"filename": "interview.ics", "content": base64.b64encode(raw).decode()}
 
 
-def round_email(occurrence, invitation, record, organization, *, subject, origin, token, sender, delivery_id):
+def round_email(occurrence, invitation, record, organization, *, subject, origin, token, sender, delivery_id, reminder=False):
     settings = occurrence.settings
     round_title = f"Round {occurrence.number}" + (f" · {settings['title']}" if settings.get("title") else "")
     timezone = zone(occurrence.timezone)
@@ -44,14 +45,22 @@ def round_email(occurrence, invitation, record, organization, *, subject, origin
     message = {
         "from": sender, "to": record.email,
         "subject": f"{subject} | {organization.name} | {round_title}".replace("\n", " ").replace("\r", " "),
-        "text": (
-            f"{organization.name} invited you to {settings['name']} — {round_title}.\n"
-            f"Company: {settings['company'] or organization.name}\nRole: {settings['role']}\n"
-            f"{time_label}: {opens:%d %B %Y %H:%M %Z} to {closes:%d %B %Y %H:%M %Z} ({occurrence.timezone})\n"
-            f"Expected duration: {settings['duration_minutes']} minutes\n\n"
-            f"Open your secure interview link: {origin}/round-invite#{token}\n"
-            "Verify your email, then review the resume on file or upload an alternative before starting.\n\n"
-            f"Preparation: {preparation}"
+        **action_email(
+            title="Interview reminder" if reminder else "Interview invitation",
+            intro=(
+                f"{organization.name} sent a reminder for {settings['name']} — {round_title}. Check your interview window below."
+                if reminder else f"{organization.name} invited you to {settings['name']} — {round_title}."
+            ),
+            label="Open interview invitation",
+            url=f"{origin}/round-invite#{token}",
+            facts=(
+                ("Company", settings["company"] or organization.name),
+                ("Role", settings["role"]),
+                (time_label, f"{opens:%d %B %Y %H:%M %Z} to {closes:%d %B %Y %H:%M %Z} ({occurrence.timezone})"),
+                ("Duration", f"{settings['duration_minutes']} minutes"),
+            ),
+            preparation=preparation,
+            note="Verify your email, then choose or upload a resume and test your microphone before starting.",
         ),
         "tags": [{"name": "aiin_delivery", "value": str(delivery_id)}],
     }

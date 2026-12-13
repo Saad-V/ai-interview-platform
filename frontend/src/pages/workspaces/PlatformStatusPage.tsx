@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import api from '../../services/api';
-import { buttonClass, useWorkspaceContext } from '../../services/workspace';
+import { useWorkspaceContext } from '../../services/workspace';
 import { ActionError, Metrics } from './WorkspaceLayout';
 
 type Latency = { metric: string; count: number; p50_ms: number; p95_ms: number };
@@ -14,10 +14,12 @@ export default function PlatformStatusPage({ operations = false }: { operations?
     queryFn: async ({ signal }) => (await api.get<Status>(`/platform/${section}`, { signal })).data,
   });
   if (!access.platform_admin) return <h1 className="editorial text-4xl">Platform access required</h1>;
-  return <div className="space-y-5">
+  return <div className="swiss-page workspace-tool">
     <header className="flex flex-wrap items-center justify-between gap-4">
       <h1 className="editorial text-4xl">{operations ? 'Operations' : 'Platform overview'}</h1>
-      <button className={buttonClass} type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>Refresh</button>
+      <button className="secondary-action" type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>
+        {status.isFetching ? 'Refreshing…' : 'Refresh'}
+      </button>
     </header>
     <ActionError error={status.error} />
     {status.isPending && <p role="status">Loading platform metrics…</p>}

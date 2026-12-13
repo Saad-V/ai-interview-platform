@@ -79,10 +79,10 @@ export const fieldClass = 'field-control';
 export const buttonClass = 'primary-action px-4 py-2 text-sm disabled:opacity-50';
 export const accountIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-export function formatInTimezone(instant: string, timeZone: string) {
+export function formatInTimezone(instant: string, timeZone: string, { showTimeZone = false } = {}) {
   return new Intl.DateTimeFormat(undefined, {
     timeZone, year: 'numeric', month: 'short', day: 'numeric',
-    hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    hour: 'numeric', minute: '2-digit', timeZoneName: showTimeZone ? 'short' : undefined,
   }).format(new Date(instant));
 }
 

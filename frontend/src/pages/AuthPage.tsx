@@ -15,6 +15,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [error, setError] = useState('');
   const [pendingEmail, setPendingEmail] = useState('');
   const [emailConfigured, setEmailConfigured] = useState(true);
+  const [showPassword, setShowPassword] = useState(false);
   const registering = mode === 'register';
   const feedback = useRef<HTMLParagraphElement>(null);
 
@@ -22,7 +23,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     if (error || authError) feedback.current?.focus();
   }, [error, authError]);
 
-  if (isLoading) return <main className="reading-page mx-auto max-w-xl"><p role="status">Loading account…</p></main>;
+  if (isLoading) return <main className="reading-page swiss-page task-page mx-auto max-w-xl"><p role="status">Loading account…</p></main>;
   if (user && !busy) return <Navigate to={destination} replace />;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -51,7 +52,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     }
   }
 
-  return <main className="reading-page mx-auto max-w-xl">
+  return <main className="reading-page swiss-page task-page mx-auto max-w-xl">
     <section className="auth-panel space-y-5">
       <h1 className="editorial text-4xl">{pendingEmail && registering ? (emailConfigured ? 'Check your email' : 'Verification pending')
         : registering ? 'Register your organization' : 'Sign in'}</h1>
@@ -65,13 +66,31 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         <form className="space-y-4" onSubmit={submit} key={mode}>
           <label className="block text-sm font-medium">Email address<input className={fieldClass} name="email" required autoComplete="email" type="email" /></label>
           {registering ? <>
+            <div className="auth-organization-fields">
             <label className="block text-sm font-medium">Organization name<input className={fieldClass} name="organization_name" required maxLength={160} autoComplete="organization" /></label>
             <label className="block text-sm font-medium">Organization type<select className={fieldClass} name="organization_kind">
               <option value="academic">Academic institution</option><option value="company">Company</option><option value="training">Training organization</option>
             </select></label>
-            <label className="block text-sm font-medium">Website (optional)<input className={fieldClass} name="website" type="url" maxLength={500} placeholder="https://example.edu" /></label>
-            <label className="block text-sm font-medium">Institution details (optional)<textarea className={fieldClass} name="institution_details" maxLength={2000} /></label>
-          </> : <label className="block text-sm font-medium">Password<input className={fieldClass} name="password" required minLength={8} maxLength={128} autoComplete="current-password" type="password" /></label>}
+            </div>
+            <details className="task-details">
+              <summary>Additional organization details (optional)</summary>
+              <div className="space-y-4 pb-4">
+                <label className="block text-sm font-medium">Website<input className={fieldClass} name="website" type="url" maxLength={500} placeholder="https://example.edu" onInvalid={(event) => {
+                  const section = event.currentTarget.closest('details');
+                  if (section) section.open = true;
+                }} /></label>
+                <label className="block text-sm font-medium">Institution details<textarea className={fieldClass} name="institution_details" maxLength={2000} /></label>
+              </div>
+            </details>
+          </> : <div>
+            <label className="block text-sm font-medium" htmlFor="login-password">Password</label>
+            <div className="password-control">
+              <input id="login-password" className={fieldClass} name="password" required minLength={8} maxLength={128} autoComplete="current-password" type={showPassword ? 'text' : 'password'} />
+              <button type="button" className="secondary-action" aria-controls="login-password" onClick={() => setShowPassword((shown) => !shown)}>
+                {showPassword ? 'Hide' : 'Show'} password
+              </button>
+            </div>
+          </div>}
           <button type="submit" className={buttonClass} disabled={busy}>{busy ? 'Please wait…' : registering ? 'Send verification link' : 'Sign in'}</button>
         </form>
         {registering ? <Link className="text-link text-sm" to="/login">Already have an account? Sign in</Link>

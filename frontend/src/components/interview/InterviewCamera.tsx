@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, CameraOff, Mic } from 'lucide-react';
 
 type Props = {
+  meter: React.RefObject<HTMLSpanElement | null>;
   microphoneId: string;
   onMicrophoneChange: (id: string) => void;
   deviceSelection: boolean;
   microphoneBusy: boolean;
 };
 
-export default function InterviewCamera({ microphoneId, onMicrophoneChange, deviceSelection, microphoneBusy }: Props) {
+export default function InterviewCamera({ meter, microphoneId, onMicrophoneChange, deviceSelection, microphoneBusy }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const request = useRef(0);
@@ -82,7 +83,7 @@ export default function InterviewCamera({ microphoneId, onMicrophoneChange, devi
     <aside className="interview-camera" aria-label="Candidate camera preview">
       <label className="interview-mic">
         <Mic size={17} aria-hidden="true" />
-        <span>Microphone</span>
+        <span ref={meter} className="input-level" role="img" aria-label="Microphone level" />
         <select aria-label="Microphone input" value={deviceSelection ? microphoneId : ''}
           disabled={microphoneBusy || !deviceSelection} onChange={(event) => onMicrophoneChange(event.target.value)}>
           <option value="">System default</option>

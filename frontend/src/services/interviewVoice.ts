@@ -15,6 +15,7 @@ export async function startManagedTranscription(
   onTranscript: (text: string, final: boolean) => void,
   onError: (message: string) => void,
   onEnded: () => void,
+  onActivity: (speaking: boolean) => void,
 ): Promise<() => Promise<void>> {
   const { sessionId, version, language, signal } = options;
   const { data } = await api.post<{ ticket: string }>(
@@ -36,7 +37,8 @@ export async function startManagedTranscription(
     if (connectTimeout) window.clearTimeout(connectTimeout);
     signal.removeEventListener('abort', close);
     microphone.track.removeEventListener('ended', disconnected);
-    microphone.close();
+    // Keep the input available to browser recognition if the handshake failed.
+    if (ready || signal.aborted) microphone.close();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     completeEnded?.();
     failReady?.(new Error('Transcription connection closed.'));
@@ -69,6 +71,8 @@ export async function startManagedTranscription(
           if (connectTimeout) window.clearTimeout(connectTimeout);
           failReady = undefined;
           resolve();
+        } else if (event.type === 'speech_start' || event.type === 'speech_end') {
+          onActivity(event.type === 'speech_start');
         } else if (event.type === 'partial' || event.type === 'final') {
           onTranscript(event.text ?? '', event.type === 'final');
         } else if (event.type === 'error') {
@@ -79,7 +83,7 @@ export async function startManagedTranscription(
         }
       };
       connection.onclose = () => {
-        if (!completed && ready && !ending) onError('The microphone connection ended. Reconnect to keep speaking.');
+        if (!completed && ready) onError('The microphone connection ended. Reconnect to keep speaking.');
         close();
       };
       connection.onerror = () => {
@@ -106,7 +110,10 @@ export async function startManagedTranscription(
       }
       return new Promise<void>((resolve) => {
         completeEnded = resolve;
-        endTimeout = window.setTimeout(close, 4000);
+        endTimeout = window.setTimeout(() => {
+          onError('The final transcript timed out. Reconnect to continue your answer.');
+          close();
+        }, 6000);
         connection.send('end');
       });
     };
@@ -119,7 +126,7 @@ export async function startManagedTranscription(
 export async function playManagedSpeech(
   options: VoiceOptions,
   context: AudioContext,
-  onAudible: () => void,
+  onAudible: (reference: AnalyserNode) => void,
 ) {
   const { sessionId, version, language, signal } = options;
   if (context.state !== 'running') {
@@ -141,6 +148,9 @@ export async function playManagedSpeech(
     { adapter: 'fetch', responseType: 'stream', signal },
   );
   const reader = response.data.getReader();
+  const reference = context.createAnalyser();
+  reference.fftSize = 16384;
+  reference.connect(context.destination);
   const sources = new Set<AudioBufferSourceNode>();
   let startTime = context.currentTime + 0.06;
   let previousByte: number | undefined;
@@ -176,7 +186,7 @@ export async function playManagedSpeech(
       const source = context.createBufferSource();
       sources.add(source);
       source.buffer = buffer;
-      source.connect(context.destination);
+      source.connect(reference);
       source.onended = () => {
         sources.delete(source);
         source.disconnect();
@@ -186,7 +196,7 @@ export async function playManagedSpeech(
       source.start(startTime);
       if (!heard) {
         heard = true;
-        audibleTimer = window.setTimeout(onAudible, (startTime - context.currentTime) * 1000);
+        audibleTimer = window.setTimeout(() => onAudible(reference), (startTime - context.currentTime) * 1000);
       }
       startTime += buffer.duration;
     }
@@ -199,6 +209,7 @@ export async function playManagedSpeech(
     throw error;
   } finally {
     signal.removeEventListener('abort', cancel);
+    reference.disconnect();
     reader.releaseLock();
   }
 }

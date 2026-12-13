@@ -1,105 +1,126 @@
-import { ArrowRight, Check } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { ArrowLeft, ArrowRight, ArrowUpRight, FileText, Mail, Mic, Plus } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import portrait from '../assets/interview-practice.webp';
 import { useAuth } from '../hooks/useAuth';
+import './landing.css';
+
+const questions = [
+  'Tell me about a project you’re proud of. What was your role?',
+  'How did you handle a disagreement with a teammate?',
+  'Tell me about a time you had to learn a new skill quickly.',
+];
 
 const steps = [
-  ['01', 'Bring your context', 'Add your resume and the Job Description you want to prepare for.'],
-  ['02', 'Practice out loud', 'Work through a focused interview shaped around your experience.'],
-  ['03', 'Learn what to improve', 'Get a clear report on what landed and where to go deeper.'],
+  {
+    icon: Mail,
+    title: 'Open your invitation',
+    description: 'Use the link from your organization to choose a resume and check your microphone.',
+  },
+  {
+    icon: Mic,
+    title: 'Answer out loud',
+    description: 'Listen to each question and answer in your own words. AiiN asks follow-ups as you go.',
+  },
+  {
+    icon: FileText,
+    title: 'Review your feedback',
+    description: 'We’ll email your report when it’s ready. See which answers worked and what to practice next.',
+  },
 ];
 
-const features = [
-  ['Role-specific questions', 'Practice against the responsibilities and skills in the job description.'],
-  ['A considered pace', 'Take the time you need to build thoughtful, complete answers.'],
-  ['Useful feedback', 'See strengths and concrete opportunities to improve, not just a score.'],
-  ['Private by design', 'Your documents and practice sessions stay in your account.'],
-  ['Voice interviews', 'Hear each question, answer out loud, and review your transcript.'],
-  ['Ready when you are', 'Return to practice whenever a new opportunity comes along.'],
+const answers = [
+  ['How do I join as a student?', 'Open the interview link your organization emailed you. Use the same email address if you’re asked to sign in.'],
+  ['What do I need for the interview?', 'Use a browser that supports fullscreen and allow microphone access. You’ll answer by voice. The camera preview is optional and stays on your device.'],
+  ['What does the feedback look like?', 'Your report points to details in your answers. For example, if you described how you improved a process, it might suggest adding how much time your team saved.'],
+  ['Who can see my answers?', 'AiiN keeps your transcript for evaluation. Authorized staff at your organization may see excerpts in a shared report.'],
 ];
+
+function QuestionPreview() {
+  const [index, setIndex] = useState(0);
+  function moveQuestion(direction: number) {
+    setIndex((current) => (current + direction + questions.length) % questions.length);
+  }
+
+  return (
+    <aside aria-label="Sample interview questions" className="home-preview">
+      <img src={portrait} width={1536} height={1024} alt="" fetchPriority="high" />
+      <div className="home-question">
+        <div className="home-question-controls">
+          <h2>Sample question</h2>
+          <span aria-hidden="true">{index + 1} / {questions.length}</span>
+          <button type="button" aria-label="Previous question" onClick={() => moveQuestion(-1)}>
+            <ArrowLeft size={20} aria-hidden="true" />
+          </button>
+          <button type="button" aria-label="Next question" onClick={() => moveQuestion(1)}>
+            <ArrowRight size={20} aria-hidden="true" />
+          </button>
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <p key={index}>
+            <span className="sr-only">Question {index + 1} of {questions.length}. </span>
+            {questions[index]}
+          </p>
+        </div>
+      </div>
+    </aside>
+  );
+}
 
 export default function LandingPage() {
-  const navigate = useNavigate();
   const { user } = useAuth();
 
   return (
-    <main>
-      <section className="landing-shell hero">
+    <main className="home">
+      <section className="home-hero" aria-labelledby="home-title">
         <div>
-          <p className="eyebrow text-text-muted">A more thoughtful way to prepare</p>
-          <h1 className="editorial hero-title">
-            Rehearse the interview <em>before it counts.</em>
-          </h1>
-          <p className="hero-copy">
-            Practice for the role you want with an interview built around your experience.
-            Get clear feedback, then walk in ready.
+          <h1 id="home-title">Practice your <span>interview</span> <strong>out loud.</strong></h1>
+          <p className="home-intro">
+            Answer AI interview questions tailored to your resume and the role. Get specific feedback on what to improve.
           </p>
-          <div className="mt-8 flex flex-wrap items-center gap-6">
-            <button className="primary-action" onClick={() => navigate(user ? '/workspaces' : '/login')} type="button">
-              {user ? 'Open workspaces' : 'Sign in'} <ArrowRight size={17} />
-            </button>
-            <Link className="text-link" to="/sample-report">See a sample report</Link>
+          <div className="home-actions">
+            <Link className="home-primary" to={user ? '/workspaces' : '/login'}>
+              {user ? 'Open workspaces' : 'Sign in to practice'} <ArrowRight size={18} aria-hidden="true" />
+            </Link>
+            <Link className="home-link" to="/sample-report">
+              View sample report <ArrowUpRight size={17} aria-hidden="true" />
+            </Link>
           </div>
         </div>
-
-        <aside className="preview-card" aria-label="Interview question and evaluation preview">
-          <div className="flex items-center justify-between gap-4">
-            <p className="eyebrow text-text-muted">Practice preview</p>
-            <span className="mono text-text-muted">QUESTION 03</span>
-          </div>
-          <h2 className="editorial mt-8 text-3xl leading-tight">
-            Tell me about a time you improved a process that wasn&apos;t working.
-          </h2>
-          <div className="preview-evaluation">
-            <p className="eyebrow text-text-muted">AI evaluation</p>
-            <p className="mt-3 text-sm leading-6 text-text-secondary">
-              Your answer set a clear context and explained the change you made. Add a
-              measurable result to make the impact more specific.
-            </p>
-            <div className="mt-5 flex items-center gap-2 text-sm font-medium">
-              <Check size={16} aria-hidden="true" />
-              <span>Strong structure</span>
-            </div>
-          </div>
-        </aside>
+        <QuestionPreview />
       </section>
 
-      <section className="landing-shell landing-section" id="how-it-works">
-        <p className="eyebrow text-text-muted">A simple process</p>
-        <h2 className="editorial mt-3 text-4xl">How it works</h2>
-        <div className="numbered-grid">
-          {steps.map(([number, title, description]) => (
-            <article key={number}>
-              <p className="mono text-text-muted">{number}</p>
-              <h3 className="mt-5 text-lg font-semibold">{title}</h3>
-              <p className="mt-2 text-sm leading-6 text-text-secondary">{description}</p>
-            </article>
+      <section className="home-section" id="how-it-works" aria-labelledby="steps-title">
+        <h2 id="steps-title">How it works</h2>
+        <ol className="home-steps">
+          {steps.map(({ icon: Icon, title, description }) => (
+            <li key={title}>
+              <Icon size={26} strokeWidth={1.75} aria-hidden="true" />
+              <h3>{title}</h3>
+              <p>{description}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="home-section home-faq" id="faq" aria-labelledby="faq-title">
+        <h2 id="faq-title">Common questions</h2>
+        <div>
+          {answers.map(([question, answer]) => (
+            <details key={question}>
+              <summary>{question}<Plus size={20} aria-hidden="true" /></summary>
+              <p>{answer}</p>
+            </details>
           ))}
         </div>
       </section>
 
-      <section className="landing-shell landing-section">
-        <div className="mb-8">
-          <p className="eyebrow text-text-muted">Made for useful practice</p>
-          <h2 className="editorial mt-3 text-4xl">Preparation with a point of view.</h2>
-        </div>
-        <div className="feature-grid">
-          {features.map(([title, description]) => (
-            <article key={title}>
-              <h3 className="font-semibold">{title}</h3>
-              <p className="mt-2 text-sm leading-6 text-text-secondary">{description}</p>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <footer className="landing-shell mt-24 border-t border-border py-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 text-sm text-text-secondary">
-          <span>© {new Date().getFullYear()} AiiN</span>
-          <div className="flex gap-5">
-            <Link className="text-link" to="/login">Sign in</Link>
-            <a className="text-link" href="#how-it-works">How it works</a>
-          </div>
-        </div>
+      <footer className="home-footer">
+        <span>© {new Date().getFullYear()} AiiN</span>
+        <Link className="home-link" to="/sample-report">Sample report</Link>
+        <Link className="home-link" to={user ? '/workspaces' : '/register'}>
+          {user ? 'Open workspaces' : 'Register an organization'} <ArrowUpRight size={16} aria-hidden="true" />
+        </Link>
       </footer>
     </main>
   );

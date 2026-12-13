@@ -100,7 +100,10 @@ export default function StudentRoster({ org, userId }: { org: Workspace; userId:
       {search || department || graduationYear ? 'No students match these filters.' : 'No students enrolled yet.'}
     </p>}
     {!!students.data?.items.length && <>
-      <div aria-hidden="true" className={`hidden gap-3 border-y border-border bg-background px-3 py-2 text-xs font-semibold text-text-secondary lg:grid ${columnLayout}`}>
+      <p role="status" className="text-sm text-text-secondary">
+        {students.isPlaceholderData ? 'Updating student results…' : `Showing students ${offset + 1}–${offset + students.data.items.length}`}
+      </p>
+      <div aria-hidden="true" className={`hidden gap-3 border-y border-border px-3 py-3 text-sm font-semibold text-text-secondary lg:grid ${columnLayout}`}>
         <span>Student</span><span>USN</span><span>Branch</span><span>Semester</span><span>Year</span><span>Status</span>
       </div>
       <ul className="divide-y divide-border">
@@ -109,10 +112,10 @@ export default function StudentRoster({ org, userId }: { org: Workspace; userId:
             className={`workspace-row grid grid-cols-2 items-start gap-x-3 gap-y-2 rounded-md px-3 py-4 text-sm no-underline ${columnLayout}`}>
             <span className="col-span-2 min-w-0 lg:col-span-1">
               <span className="flex items-center gap-1 font-semibold">
-                <span className="min-w-0 break-words">{student.display_name || 'Name not provided'}</span>
+                <span className="min-w-0 break-words">{student.display_name || student.email}</span>
                 <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-text-secondary" />
               </span>
-              <span className="block text-sm text-text-secondary [overflow-wrap:anywhere]">{student.email}</span>
+              {student.display_name && <span className="block text-sm text-text-secondary [overflow-wrap:anywhere]">{student.email}</span>}
               <span className="block text-xs text-text-secondary">{student.has_resume ? 'Resume on file' : 'Resume missing'}</span>
             </span>
             {([

@@ -86,20 +86,21 @@ export default function PreparingPage() {
 
   if (error) {
     return (
-      <main className="reading-page flex min-h-dvh items-center justify-center">
+      <main className="reading-page swiss-page task-page mx-auto max-w-xl">
         <motion.div
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="max-w-md w-full p-8 rounded-2xl card-bordered text-center"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className="auth-panel"
         >
           <div className="w-14 h-14 rounded-full bg-danger/10 border border-danger/20 flex items-center justify-center mx-auto mb-6">
             <AlertCircle className="w-7 h-7 text-danger" />
           </div>
-          <h1 className="text-xl font-bold mb-2">Preparation Failed</h1>
-          <p className="text-text-secondary text-sm mb-6">{error}</p>
+          <h1 className="editorial mb-4">Could not prepare your interview</h1>
+          <p className="action-error mb-6" role="alert">{error}</p>
           <button
             onClick={handleStart}
-            className="px-6 py-3 btn-gradient rounded-xl transition-colors"
+            className="primary-action"
           >
             Retry preparation
           </button>
@@ -109,28 +110,26 @@ export default function PreparingPage() {
   }
 
   return (
-    <main className="reading-page flex min-h-dvh items-center justify-center">
+    <main className="reading-page swiss-page task-page mx-auto max-w-xl">
       <div className="max-w-lg w-full">
         {/* Header */}
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
-          className="text-center mb-12"
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className="auth-panel mb-8"
         >
-          <div className="mono mx-auto mb-6 flex h-12 w-12 items-center justify-center rounded-full border border-border">
-            AiiN
-          </div>
           <h1 className="editorial mb-3 text-4xl md:text-5xl">
             {hasStarted ? (
               <>Preparing your interview</>
             ) : (
-              <>Ready to begin?</>
+              <>Prepare your interview</>
             )}
           </h1>
-          <p className="text-text-secondary text-sm max-w-sm mx-auto">
+          <p className="text-text-secondary">
             {hasStarted
-              ? "Our AI is analyzing your documents and crafting a personalized interview. This may take a couple of minutes."
-              : "Click the button below to start generating your personalized interview questions."
+              ? 'We’re using your documents to prepare your interview questions. This may take a few minutes.'
+              : 'Generate questions tailored to your resume and the job description.'
             }
           </p>
         </motion.div>
@@ -139,14 +138,14 @@ export default function PreparingPage() {
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            className="flex justify-center"
+            transition={{ duration: 0.18, ease: 'easeOut' }}
           >
             <button
               onClick={handleStart}
               className="primary-action"
             >
-              Start Interview
-              <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+              Prepare interview
+              <ArrowRight className="size-5" aria-hidden="true" />
             </button>
           </motion.div>
         ) : (

@@ -1,0 +1,251 @@
+.swiss-page {
+  --page-section-gap: clamp(1.5rem, 4vw, 3rem);
+  --page-control-radius: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.swiss-page h1.editorial {
+  font-family: var(--font-ui);
+  font-size: clamp(2rem, 4vw, 3.25rem);
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -.055em;
+  text-wrap: balance;
+}
+
+.swiss-page h2.editorial {
+  font-family: var(--font-ui);
+  font-size: clamp(1.375rem, 2.5vw, 1.875rem);
+  font-weight: 650;
+  letter-spacing: -.035em;
+  line-height: 1.2;
+}
+
+.swiss-page header p {
+  max-width: 65ch;
+}
+
+.swiss-page :is(.primary-action, .secondary-action, .field-control, .card, .card-bordered) {
+  border-radius: var(--page-control-radius);
+}
+
+.swiss-page .primary-action {
+  background: var(--action-accent);
+  border-color: transparent;
+  color: var(--on-action-accent);
+  transition: color var(--motion-fast), background-color var(--motion-fast);
+}
+
+.swiss-page .primary-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--action-accent), var(--on-action-accent) 12%);
+  opacity: 1;
+}
+
+.swiss-page .text-link:hover {
+  color: var(--action-accent);
+}
+
+.task-page :is(.auth-panel, .task-section) {
+  border-top: 1px solid var(--line-control);
+  padding-top: var(--page-section-gap);
+}
+
+.task-page .task-section {
+  margin-top: var(--page-section-gap);
+}
+
+.task-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 1rem;
+  font-size: .875rem;
+}
+
+.task-facts > div {
+  border-top: 1px solid var(--line);
+  padding-top: .75rem;
+}
+
+.task-facts dt {
+  color: var(--ink-2);
+}
+
+.task-facts dd {
+  margin-top: .25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.auth-organization-fields {
+  display: grid;
+  gap: 1rem;
+}
+
+@media (min-width: 36rem) {
+  .auth-organization-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.task-details {
+  border-block: 1px solid var(--line);
+}
+
+.task-details > summary {
+  min-height: 44px;
+  padding-block: .625rem;
+  font-weight: 550;
+}
+
+.swiss-page :is(.difficulty-btn, .duration-preset)[aria-pressed='true'] {
+  border-color: var(--action-accent);
+  background: color-mix(in srgb, var(--action-accent) 10%, var(--bg));
+}
+
+.swiss-page .difficulty-btn {
+  min-height: 44px;
+  padding: 1rem;
+}
+
+.duration-preset {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: var(--page-control-radius);
+  transition: background-color var(--motion-fast), border-color var(--motion-fast);
+}
+
+.password-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .5rem;
+  margin-top: .375rem;
+}
+
+.preparation-steps > li {
+  display: grid;
+  grid-template-columns: 2.25rem minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+  border-top: 1px solid var(--line);
+  padding-block: 1rem;
+}
+
+.preparation-step-icon {
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  place-items: center;
+  border: 1px solid var(--line-control);
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+[aria-current='step'] > .preparation-step-icon {
+  border-color: var(--action-accent);
+  background: var(--action-accent);
+  color: var(--on-action-accent);
+}
+
+.rating-choice {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--page-control-radius);
+  transition: background-color var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast);
+}
+
+.rating-choice:hover {
+  background: var(--hover);
+}
+
+.peer:checked + .rating-choice {
+  background: var(--action-accent);
+  color: var(--on-action-accent);
+  border-color: var(--action-accent);
+}
+
+.report-score {
+  color: var(--action-accent);
+  font-size: clamp(3.5rem, 9vw, 6rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.12;
+  letter-spacing: -.065em;
+}
+
+.report-score span {
+  letter-spacing: normal;
+}
+
+.report-section-title {
+  font-size: 1.5rem;
+  font-weight: 650;
+  letter-spacing: -.035em;
+}
+
+.report-question {
+  font-size: clamp(1.125rem, 2vw, 1.5rem);
+  font-weight: 650;
+  line-height: 1.3;
+  max-width: 55ch;
+}
+
+.report-disclosure {
+  display: list-item;
+  min-height: 44px;
+  padding-block: .625rem;
+  color: var(--action-accent);
+}
+
+.report-reading .score-bar > span {
+  background: var(--action-accent);
+}
+
+.workspace-tool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--page-section-gap);
+}
+
+.workspace-tool > header {
+  align-items: end;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: clamp(1rem, 3vw, 1.75rem);
+}
+
+.workspace-tool > a {
+  justify-self: start;
+}
+
+.workspace-tool > a:has(+ header) {
+  margin-bottom: calc(.75rem - var(--page-section-gap));
+}
+
+.workspace-tool h1.editorial {
+  font-size: clamp(1.875rem, 3.5vw, 2.75rem);
+}
+
+.workspace-tool :is(section, form).card {
+  background: var(--bg);
+}
+
+.workspace-tool .data-table th {
+  font-weight: 600;
+}
+
+.workspace-tool .data-table tbody tr + tr {
+  border-top: 1px solid var(--line);
+}
+
+.workspace-tool .metric-cell {
+  padding-block: 1rem .5rem;
+}
+
+.workspace-tool .table-region {
+  overscroll-behavior-inline: contain;
+}

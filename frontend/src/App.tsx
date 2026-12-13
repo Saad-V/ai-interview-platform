@@ -5,6 +5,7 @@ import { MotionConfig } from 'framer-motion';
 import { InterviewProvider } from './contexts/InterviewContext';
 import { AuthProvider } from './contexts/AuthContext';
 import Navbar from './components/Navbar';
+import './pages/swiss-pages.css';
 import PageTransition from './components/PageTransition';
 import RequireAuth from './components/RequireAuth';
 import LandingPage from './pages/LandingPage';
@@ -24,6 +25,7 @@ const InterviewPage = lazy(() => import('./pages/InterviewPage'));
 const PlatformPage = lazy(() => import('./pages/workspaces/PlatformPage'));
 const PlatformStatusPage = lazy(() => import('./pages/workspaces/PlatformStatusPage'));
 const AccountsPage = lazy(() => import('./pages/workspaces/AccountsPage'));
+const PlatformStudentsPage = lazy(() => import('./pages/workspaces/PlatformStudentsPage'));
 const OrganizationPage = lazy(() => import('./pages/workspaces/OrganizationPage'));
 const StudentRecordPage = lazy(() => import('./pages/workspaces/StudentRecordPage'));
 const StudentPage = lazy(() => import('./pages/workspaces/StudentPage'));
@@ -72,6 +74,7 @@ function AppRoutes({ location }: { location: Location }) {
           <Route path="/platform/overview" element={<PlatformStatusPage />} />
           <Route path="/platform/operations" element={<PlatformStatusPage operations />} />
           <Route path="/platform/accounts" element={<AccountsPage />} />
+          <Route path="/platform/students" element={<PlatformStudentsPage />} />
           <Route path="/platform/billing" element={<PlatformBillingPage />} />
           <Route path="/platform/plans" element={<PlatformPlansPage />} />
           <Route path="/platform/usage" element={<PlatformBillingPage usageOnly />} />

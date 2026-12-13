@@ -35,8 +35,8 @@ export default function AcceptInvitationPage() {
     },
   });
   const details = preview.data;
-  return <main className="reading-page mx-auto max-w-xl">
-    <section className="card space-y-5 p-6 sm:p-8">
+  return <main className="reading-page swiss-page task-page mx-auto max-w-xl">
+    <section className="auth-panel space-y-5">
       <h1 className="editorial text-4xl">{details?.role === 'owner' ? 'Verify your organization email' : details?.role === 'student' ? 'Verify your interview invitation' : 'Join your organization team'}</h1>
       {!token && <p>Open the link from your email to continue.</p>}
       {token && (preview.isPending || isLoading) && <p role="status">Checking your link…</p>}

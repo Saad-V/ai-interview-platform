@@ -99,7 +99,7 @@ export default function SetupPage() {
   };
 
   if (user?.account_type === 'organization') {
-    return <main className="reading-page mx-auto max-w-xl">
+    return <main className="reading-page swiss-page task-page mx-auto max-w-xl">
       <h1 className="editorial text-4xl">Manage interviews from your organization</h1>
       <p className="mt-3 text-text-secondary">Open your organization to create interview programs and invite students.</p>
       <Link className="primary-action mt-5" to="/workspaces">Open workspaces</Link>
@@ -107,7 +107,7 @@ export default function SetupPage() {
   }
 
   if (organizationId || !workspaces?.can_start_personal_interview) {
-    return <main className="reading-page mx-auto max-w-xl">
+    return <main className="reading-page swiss-page task-page mx-auto max-w-xl">
       <h1 className="editorial text-4xl">{workspaceLoading ? 'Checking your workspace…' : 'Interview invitation required'}</h1>
       {workspaceError && <p className="mt-3" role="alert">{errorMessage(workspaceError)}</p>}
       {!workspaceLoading && <>
@@ -118,23 +118,22 @@ export default function SetupPage() {
   }
 
   return (
-    <main className="reading-page min-h-dvh">
+    <main className="reading-page swiss-page task-page min-h-dvh">
       <motion.div 
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
-        transition={{ duration: 0.5 }}
+        transition={{ duration: 0.18, ease: 'easeOut' }}
         style={{ maxWidth: '900px', marginLeft: 'auto', marginRight: 'auto' }}
       >
         {/* Header */}
         <motion.div
-          initial={{ opacity: 0, y: -20 }}
+          initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
           className="mb-10"
         >
           <div className="flex flex-wrap items-end justify-between gap-5">
             <div>
-              <p className="eyebrow text-text-muted">Start with the context</p>
               <h1 className="editorial mt-3 text-5xl md:text-6xl">
                 Set up your interview
               </h1>
@@ -155,19 +154,18 @@ export default function SetupPage() {
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ staggerChildren: 0.1, delayChildren: 0.2 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
           className="space-y-8"
         >
           {/* Documents Section */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, ease: 'easeOut' }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
             className="space-y-4"
           >
             <div className="mb-6">
-              <p className="eyebrow text-text-muted">01 — Your materials</p>
-              <h2 className="editorial mt-2 text-3xl">Two documents, one tailored interview.</h2>
+              <h2 className="editorial mt-2 text-3xl">Interview materials</h2>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -199,27 +197,25 @@ export default function SetupPage() {
 
           {/* Settings Section */}
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.1, ease: 'easeOut' }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
             className="space-y-4"
           >
             <div className="mb-6">
-              <p className="eyebrow text-text-muted">02 — Your session</p>
-              <h2 className="editorial mt-2 text-3xl">Choose how you want to practice.</h2>
+              <h2 className="editorial mt-2 text-3xl">Interview settings</h2>
             </div>
 
             <div className="space-y-8">
               {/* Difficulty Level */}
-              <div className="card p-8">
+              <div className="card p-5 sm:p-8">
                 <h3 className="text-lg font-semibold text-text-primary mb-6">Difficulty Level</h3>
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid gap-3 sm:grid-cols-3">
                   {difficulties.map((d) => (
                     <motion.button
                       key={d.value}
                       type="button"
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.98 }}
+                      aria-pressed={difficulty === d.value}
                       onClick={() => setDifficulty(d.value)}
                       disabled={isLoading}
                       className={`
@@ -238,10 +234,10 @@ export default function SetupPage() {
               </div>
 
               {/* Duration */}
-              <div className="card p-8">
+              <div className="card p-5 sm:p-8">
                 <div className="flex items-end justify-between mb-6">
                   <div>
-                    <h3 className="text-lg font-semibold text-text-primary">Session Duration</h3>
+                    <h3 className="text-lg font-semibold text-text-primary"><label htmlFor="setup-duration">Duration</label></h3>
                   </div>
                   <div className="text-right">
                     <span className="mono text-3xl font-medium text-text-primary">
@@ -253,7 +249,9 @@ export default function SetupPage() {
 
                 <div className="mb-8">
                   <input
+                    id="setup-duration"
                     type="range"
+                    aria-valuetext={`${duration} minutes`}
                     min={10}
                     max={120}
                     step={5}
@@ -264,20 +262,20 @@ export default function SetupPage() {
                   />
                 </div>
 
-                <div className="flex justify-between px-1">
+                <div className="flex flex-wrap justify-between gap-2">
                   {durationTicks.map((tick) => (
                     <motion.button
                       key={tick.value}
                       type="button"
-                      whileHover={{ scale: 1.1 }}
-                      whileTap={{ scale: 0.95 }}
+                      aria-label={`Set duration to ${tick.value} minutes`}
+                      aria-pressed={duration === tick.value}
                       onClick={() => setDuration(tick.value)}
                       disabled={isLoading}
                       className={`
-                        text-xs font-medium transition-all
+                        duration-preset text-sm font-medium
                         ${
                           duration === tick.value
-                            ? 'text-primary'
+                            ? 'font-semibold'
                             : 'text-text-muted hover:text-text-secondary'
                         }
                         ${isLoading ? 'cursor-not-allowed' : 'cursor-pointer'}
@@ -305,11 +303,9 @@ export default function SetupPage() {
 
           {/* Start Button */}
           <motion.button
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.2, ease: 'easeOut' }}
-            whileHover={isValid && !isLoading ? { scale: 1.01 } : undefined}
-            whileTap={isValid && !isLoading ? { scale: 0.98 } : undefined}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
             onClick={handleStart}
             disabled={!isValid || isLoading}
             className={`

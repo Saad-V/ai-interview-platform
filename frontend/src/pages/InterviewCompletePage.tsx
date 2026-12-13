@@ -28,7 +28,7 @@ function InterviewCompletion({ sessionId, userId, email }: { sessionId: string; 
   });
   const data = completion.data;
 
-  return <main className="reading-page mx-auto max-w-xl space-y-5">
+  return <main className="reading-page swiss-page task-page mx-auto max-w-xl space-y-5">
     <h1 className="editorial text-4xl sm:text-5xl">Interview finished</h1>
     {completion.isPending && <p role="status">Loading your interview status…</p>}
     <ActionError error={completion.error} />
@@ -43,7 +43,7 @@ function InterviewCompletion({ sessionId, userId, email }: { sessionId: string; 
         <p className="text-sm text-text-secondary">You can close this tab now.</p>
       </div>
       {(feedback.isSuccess || data.feedback_submitted) && <p className="card p-5" role="status">Thank you for your feedback.</p>}
-      {!skipped && !feedback.isSuccess && !data.feedback_submitted && <form className="card space-y-4 p-5 sm:p-6" onSubmit={(event) => {
+      {!skipped && !feedback.isSuccess && !data.feedback_submitted && <form className="task-section space-y-5" onSubmit={(event) => {
         event.preventDefault();
         feedback.mutate();
       }}>
@@ -57,7 +57,7 @@ function InterviewCompletion({ sessionId, userId, email }: { sessionId: string; 
             {[1, 2, 3, 4, 5].map((value) => <label key={value} className="cursor-pointer">
               <input type="radio" className="peer sr-only" name="rating" value={value}
                 aria-label={`${value} out of 5`} checked={rating === value} onChange={() => setRating(value)} />
-              <span className="grid size-11 place-items-center rounded-md border border-border bg-background peer-checked:border-primary peer-checked:bg-primary peer-checked:text-on-primary peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
+              <span className="rating-choice peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
                 aria-hidden="true">{value}</span>
             </label>)}
           </div>
