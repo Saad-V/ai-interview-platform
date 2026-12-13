@@ -8,6 +8,7 @@ from typing import Any
 
 from app.schemas.interview_runtime_schema import QuestionResponse
 from app.core.config import settings
+from app.services.interview_runtime.question_selector import direct_question
 from app.core.interview_design import SECTION_WEIGHTS, section_question_counts
 
 RUNTIME_STATE_VERSION = 1
@@ -54,16 +55,16 @@ def question_response(state: dict[str, Any], *, action: str, duration_minutes: i
     return QuestionResponse(
         turn_number=state["turn_number"],
         section_title=current["section_title"],
-        question=current["question"],
+        question=direct_question(current["question"]) or current["question"],
         question_type=current["question_type"],
         main_question_number=current["main_question_number"],
         main_questions_completed=len(completed),
         total_main_questions=state["total_main_questions"],
         action=action,
-        interviewer_message=current.get("interviewer_message", ""),
         question_id=current["question_id"],
         runtime_version=state["version"],
         deadline_at=started_at(state) + timedelta(minutes=duration_minutes) if duration_minutes is not None else None,
+        managed_tts=bool(settings.inworld_api_key),
         managed_speech=bool(settings.sarvam_speech_enabled and settings.sarvam_api_key),
         section_category=current.get("section_category"),
         sections=[(category, by_section[category], totals[category]) for category in categories],

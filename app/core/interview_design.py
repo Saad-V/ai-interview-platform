@@ -52,7 +52,7 @@ DIFFICULTY_DEFINITIONS = {
     ),
     InterviewDifficulty.MEDIUM: (
         "Independent early-to-mid-level practitioner (typically 2-5 years of "
-        "relevant experience). Assess practical application, trade-offs, debugging, "
+        "relevant experience). Assess practical application, trade-offs, troubleshooting, "
         "and the ability to explain decisions with concrete examples."
     ),
     InterviewDifficulty.HARD: (

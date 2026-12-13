@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -99,7 +100,7 @@ def test_submit_answer_returns_contextual_follow_up_without_scoring(monkeypatch)
         lambda _context: LiveInterviewDecisionSchema(
             action="PROBE",
             reason="The candidate named a project but did not explain the design trade-off.",
-            follow_up_question="What trade-off influenced your choice of architecture?",
+            follow_up_question="That makes sense. What trade-off influenced your choice of architecture?",
             interviewer_message="Let's explore one design decision from that project.",
             missing_topics=["architecture trade-offs"],
         ),
@@ -118,6 +119,7 @@ def test_submit_answer_returns_contextual_follow_up_without_scoring(monkeypatch)
 
     assert result["interview_completed"] is False
     assert result["action"] == "PROBE"
+    assert result["current_question"].interviewer_message == ""
     assert result["current_question"].question_type == "FOLLOW_UP"
     assert result["current_question"].question == "What trade-off influenced your choice of architecture?"
     assert saved["exchange_json"]["candidate_answer"].startswith("I built a project")
@@ -125,13 +127,21 @@ def test_submit_answer_returns_contextual_follow_up_without_scoring(monkeypatch)
     assert saved["next_state"]["probe_count"] == 1
 
 
-def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
+@pytest.mark.parametrize(("branch", "role", "focus"), [
+    (None, None, None),
+    ("Mechanical", "Design engineer", "Tolerances"),
+    ("Electronics and Communication", "Hardware engineer", "Signal integrity"),
+    ("Civil", "Site engineer", "Surveying"),
+    ("Mechanical", "Software engineer", "Data structures"),
+])
+def test_start_interview_sets_model_and_role_for_blueprint(monkeypatch, branch, role, focus):
     session_id = uuid.uuid4()
 
     monkeypatch.setattr(
         interview_service.interview_repository,
         "get_by_id",
         lambda db, interview_session_id: SimpleNamespace(
+            organization_id=uuid.uuid4() if branch else None,
             planned_duration_minutes=30,
             difficulty=InterviewDifficulty.MEDIUM,
             status=InterviewStatus.CREATED,
@@ -171,7 +181,7 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
     monkeypatch.setattr(
         interview_service,
         "generate_interview_blueprint",
-        lambda **kwargs: SimpleNamespace(model_dump=lambda: {"sections": []}),
+        lambda **kwargs: captured.update(inputs=kwargs) or SimpleNamespace(model_dump=lambda: {"sections": []}),
     )
 
     captured = {}
@@ -186,7 +196,19 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
         complete_preparation,
     )
 
-    result = interview_service.start_interview(db=object(), interview_session_id=session_id)
+    attempt = SimpleNamespace(
+        student_id=uuid.uuid4(), resume_version_id=uuid.uuid4(), match={},
+        campaign_settings={"role": role, "criteria": focus},
+    )
+    rows = iter([attempt, branch])
+    db = SimpleNamespace(scalar=lambda query: next(rows), get=lambda *args: SimpleNamespace(profile=None))
+    result = interview_service.start_interview(db=db, interview_session_id=session_id)
+
+    if branch:
+        context = json.loads(captured["inputs"]["campaign_context"])
+        assert context["roster_branch"] == branch
+        assert context["configuration"]["role"] == role
+        assert captured["blueprint"].blueprint_json["role_context"] == {"role": role, "assessment_focus": focus}
 
     assert result == {"Message": "Interview Session Started Successfully"}
     assert isinstance(captured["blueprint"], InterviewBlueprintCreate)

@@ -20,6 +20,7 @@ from app.ai.providers.errors import (
 )
 from app.models.interview_session import InterviewSession
 from app.models.campaign import CampaignAttempt, ResumeVersion
+from app.models.organization import OrganizationStudent
 from app.repositories.interview_blueprint_repository import InterviewBlueprintRepository
 from app.schemas.interview_blueprint import InterviewBlueprintCreate
 from app.schemas.interview_history import (
@@ -53,6 +54,7 @@ from app.services.interview_runtime.controller import (
     decide_next_action,
 )
 from app.services.interview_runtime.question_selector import (
+    direct_question,
     flatten_question_bank,
     grounded_followup,
     repeated_question,
@@ -261,6 +263,7 @@ def start_interview(
         # These calls share no mutable state. Only the main thread touches the
         # SQLAlchemy Session; worker threads perform network/model operations.
         campaign_context = None
+        configuration = {}
         saved_profile = None
         if getattr(interview, "organization_id", None) is not None:
             attempt = db.scalar(select(CampaignAttempt).where(CampaignAttempt.session_id == interview_session_id))
@@ -268,7 +271,15 @@ def start_interview(
                 version = db.get(ResumeVersion, attempt.resume_version_id)
                 if version.profile:
                     saved_profile = CandidateProfileSchema.model_validate(version.profile)
-                campaign_context = json.dumps({"configuration": attempt.campaign_settings, "resume_match": attempt.match})
+                configuration = attempt.campaign_settings
+                branch = db.scalar(select(OrganizationStudent.department).where(
+                    OrganizationStudent.organization_id == interview.organization_id,
+                    OrganizationStudent.user_id == attempt.student_id,
+                ))
+                campaign_context = json.dumps({
+                    "configuration": configuration, "resume_match": attempt.match,
+                    "roster_branch": branch,
+                })
         with ThreadPoolExecutor(
             max_workers=2,
             thread_name_prefix="interview-preparation",
@@ -293,15 +304,23 @@ def start_interview(
             **({"campaign_context": campaign_context} if campaign_context is not None else {}),
         )
 
+        # Keep the role with the plan so follow-ups and scoring use the same
+        # target even if the organization edits the campaign later.
+        job = job_profile.model_dump()
+        plan = blueprint.model_dump()
+        plan["role_context"] = {
+            "role": configuration.get("role") or job.get("role", ""),
+            "assessment_focus": (configuration.get("criteria") or "")[:600],
+        }
         if not interview_repository.complete_preparation(
             db=db,
             interview_session_id=interview_session_id,
             token=token,
             candidate=candidate_profile.model_dump(),
-            job=job_profile.model_dump(),
+            job=job,
             blueprint=InterviewBlueprintCreate(
                 interview_session_id=interview_session_id,
-                blueprint_json=blueprint.model_dump(),
+                blueprint_json=plan,
                 model_used=settings.sarvam_preparation_model or settings.sarvam_model,
             ),
         ):
@@ -444,7 +463,6 @@ def _fallback_live_decision() -> LiveInterviewDecisionSchema:
     return LiveInterviewDecisionSchema(
         action="ADVANCE",
         reason="Live controller unavailable; used deterministic question progression.",
-        interviewer_message="Thanks for explaining that. Let's explore another area.",
     )
 
 
@@ -593,6 +611,7 @@ def _submit_answer(
     if current["question_type"] == "FOLLOW_UP" and current["question"] not in asked_followups:
         asked_followups.append(current["question"])
     context = build_interview_controller_context(
+        role_context=blueprint_record.blueprint_json.get("role_context"),
         current_question=current,
         candidate_answer=answer,
         recent_turns=recent_turns,
@@ -666,13 +685,12 @@ def _submit_answer(
     completed_main_ids = list(state.get("completed_main_question_ids", []))
     completed = False
     report_create = None
-    interviewer_message = decision.interviewer_message.strip()
 
     if action in {"PROBE", "CLARIFY"}:
-        follow_up = (decision.follow_up_question or "").strip()
+        follow_up = direct_question(decision.follow_up_question or "")
         previously_asked = asked_followups + [str(turn.get("question", "")) for turn in recent_turns]
         if (
-            not follow_up
+            len(follow_up) < 10
             or repeated_question(follow_up, previously_asked + [current["question"]] + [row["question"] for row in question_bank])
             or not grounded_followup(follow_up, current, answer)
         ):
@@ -681,10 +699,8 @@ def _submit_answer(
         else:
             if action == "PROBE":
                 next_state["probe_count"] = probe_count + 1
-                interviewer_message = interviewer_message or "Let's explore that a little more."
             else:
                 next_state["clarification_count"] = clarification_count + 1
-                interviewer_message = interviewer_message or "Could you clarify one part of that for me?"
             next_state["consecutive_followups"] = consecutive_followups + 1
             next_state["follow_up_count"] = int(state.get("follow_up_count", 0)) + 1
             asked_followups.append(follow_up)
@@ -698,7 +714,6 @@ def _submit_answer(
                 "question_type": "FOLLOW_UP",
                 "main_question_number": current["main_question_number"],
                 "parent_question_id": current_main_id,
-                "interviewer_message": interviewer_message,
             }
 
     if action in {"ADVANCE", "END"}:
@@ -726,13 +741,11 @@ def _submit_answer(
         else:
             asked_ids.append(next_main["question_id"])
             next_state["asked_question_ids"] = asked_ids
-            interviewer_message = interviewer_message or "Thanks. Let's move to another area."
             next_state["current_question"] = {
                 **next_main,
                 "question_type": "MAIN",
                 "main_question_number": len(completed_main_ids) + 1,
                 "parent_question_id": None,
-                "interviewer_message": interviewer_message,
             }
 
     exchange = {

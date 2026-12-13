@@ -55,6 +55,7 @@ def _question_for_exchange(blueprint: dict, exchange: dict) -> dict:
                 "difficulty": exchange.get("difficulty", source_question.get("difficulty", "MEDIUM")),
                 "expected_topics": exchange.get("expected_topics") or source_question.get("expected_topics", []),
                 "evaluation_points": evaluation_points,
+                "role_context": blueprint.get("role_context", {}),
             }
     raise ValueError(f"Could not resolve evaluation rubric for question {question_id!r}.")
 

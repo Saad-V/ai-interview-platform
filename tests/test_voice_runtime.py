@@ -52,12 +52,15 @@ def live_session(commerce, monkeypatch):
         ))
         db.commit()
     path = f"/interview-sessions/{session_id}"
+    monkeypatch.setattr(settings, "inworld_api_key", "fixture-inworld")
+    monkeypatch.setattr(settings, "inworld_voice_id", "Ashley")
     monkeypatch.setattr(settings, "sarvam_speech_enabled", True)
     monkeypatch.setattr(settings, "sarvam_api_key", "fixture-speech")
     monkeypatch.setattr(speech, "session_local", sessionmaker(engine))
     monkeypatch.setattr("app.db.session.session_local", sessionmaker(engine))
     question = request("POST", path + "/begin", "student_a").json()
     assert question["runtime_version"] == 0 and question["deadline_at"]
+    assert question["managed_tts"]
     assert question["section_category"] == "INTRODUCTION"
     assert question["sections"] == [[category, 0, 1] for category in ("INTRODUCTION", "PROJECTS", "TECHNICAL", "BEHAVIORAL")]
     return request, engine, session_id, path, question
@@ -239,8 +242,15 @@ def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, 
         data = json.loads(http_request.content)
         assert question["question"] in data["text"]
         assert "untrusted text" not in data["text"]
-        assert data["output_audio_codec"] == "linear16"
-        return httpx.Response(200, content=b"\x00\x00\x01\x00", headers={"Content-Type": "audio/pcm"})
+        assert str(http_request.url) == "https://api.inworld.ai/tts/v1/voice:stream"
+        assert http_request.headers["Authorization"] == "Basic fixture-inworld"
+        assert "api-subscription-key" not in http_request.headers
+        assert data["modelId"] == "inworld-tts-2-flash" and data["voiceId"] == "Ashley"
+        assert data["audioConfig"] == {"audioEncoding": "PCM", "sampleRateHertz": 16000}
+        return httpx.Response(200, text="\n".join(
+            json.dumps({"result": {"audioContent": audio, "usage": {"processedCharactersCount": count}}})
+            for audio, count in [("AAA=", 12), ("AQA=", 3)]
+        ))
 
     monkeypatch.setattr(speech, "connect_transcriber", lambda _: Provider())
     monkeypatch.setattr(speech, "connect_synthesizer", lambda: httpx.AsyncClient(transport=httpx.MockTransport(synthesize)))
@@ -266,13 +276,17 @@ def test_voice_ticket_stt_commit_and_tts_use_the_current_question(live_session, 
         client.close()
     assert [event["event"] for event in sent] == ["audio_input", "end"]
     timing = request("POST", path + "/speak", "student_a", json={**arguments, "text": "untrusted text"})
+    assert timing.content == b"\x00\x00\x01\x00"
     assert timing.status_code == 200 and timing.headers["content-type"] == "audio/pcm"
     assert request("POST", path + "/speak", "student_a", json={**arguments, "runtime_version": 1}).status_code == 409
     assert request("POST", path + "/finish", "student_a").status_code == 204
     with Session(engine) as db:
         rows = {row.operation: row for row in db.scalars(select(ProviderUsage).where(ProviderUsage.session_id == session_id))}
         assert rows["speech_stt"].quantities == {"stt_seconds": 1.2}
-        assert rows["speech_tts"].quantities == {"tts_characters": len(question["question"])}
+        assert rows["speech_stt"].provider == "sarvam"
+        assert rows["speech_tts"].provider == "inworld"
+        assert rows["speech_tts"].quantities == {"tts_characters": 15}
+        assert rows["speech_tts"].cost_nanorupees is None
         stt = db.scalar(select(InterviewEvent).where(InterviewEvent.interview_session_id == session_id, InterviewEvent.kind == "speech.stt"))
         assert stt.detail["language"] == language and stt.detail["voiced_segments"] == 1
         assert stt.detail["final_after_speech_ms"] >= 0

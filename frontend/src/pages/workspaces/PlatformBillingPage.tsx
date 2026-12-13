@@ -60,6 +60,7 @@ export default function PlatformBillingPage({ usageOnly = false }: { usageOnly?:
   const { platform_admin, user_id } = useWorkspaceContext();
   const [search, setSearch] = useSearchParams();
   const [unpricedOnly, setUnpricedOnly] = useState(false);
+  const [provider, setProvider] = useState('sarvam');
   const [rateUnit, setRateUnit] = useState('input_tokens');
   const basis = rateBasis[rateUnit] ?? { label: '1 million tokens', units: 1_000_000 };
   const organization = search.get('organization') ?? '';
@@ -308,21 +309,29 @@ export default function PlatformBillingPage({ usageOnly = false }: { usageOnly?:
     {usageOnly ? <details className="card p-5">
       <summary className="min-h-11 py-2 font-semibold">Provider rate settings</summary>
       <p className="text-sm text-text-secondary">
-        Enter a custom rate to override the published price for a model and usage unit.
+        Enter your INR rate for Inworld or override a published Sarvam rate.
         <a className="text-link ml-1" href="https://docs.sarvam.ai/api/getting-started/pricing">Sarvam pricing</a>
+        <a className="text-link ml-1" href="https://inworld.ai/pricing">Inworld pricing</a>
       </p>
       <form className="mt-3 grid gap-4 sm:grid-cols-2" onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
         const effective = String(data.get('effective'));
         action.mutate({path: '/provider-rates', label: 'Provider rate saved.', data: {
-          model: data.get('model'), unit: rateUnit,
+          provider, model: data.get('model'), unit: rateUnit,
           price_microrupees: Math.round(Number(data.get('price')) * 1_000_000_000_000 / basis.units),
           effective_at: new Date(effective).toISOString(),
         }});
       }}>
-        <label>Sarvam model ID<input className={fieldClass} name="model" required /></label>
-        <label>Usage unit<select className={fieldClass} value={rateUnit} onChange={(event) => setRateUnit(event.target.value)}>
+        <label>Provider<select className={fieldClass} value={provider} onChange={(event) => {
+          setProvider(event.target.value);
+          setRateUnit(event.target.value === 'inworld' ? 'tts_characters' : 'input_tokens');
+        }}>
+          <option value="sarvam">Sarvam</option><option value="inworld">Inworld</option>
+        </select></label>
+        <label>Model ID<input key={provider} className={fieldClass} name="model" required
+          defaultValue={provider === 'inworld' ? 'inworld-tts-2-flash' : ''} /></label>
+        <label>Usage unit<select className={fieldClass} value={rateUnit} disabled={provider === 'inworld'} onChange={(event) => setRateUnit(event.target.value)}>
           <option value="input_tokens">Input tokens</option><option value="output_tokens">Output tokens</option>
           <option value="cached_input_tokens">Cached input tokens</option><option value="stt_seconds">Speech recognition seconds</option>
           <option value="tts_characters">Speech synthesis characters</option>

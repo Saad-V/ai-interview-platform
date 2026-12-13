@@ -7,6 +7,24 @@ from collections import Counter
 from typing import Any
 
 
+# Only remove standalone lead-ins. A phrase inside a question can be meaningful.
+_LEAD_IN = re.compile(
+    r"^(?:thanks|thank you|thanks? for (?:explaining|sharing|clarifying) that|"
+    r"thank you for (?:explaining|sharing|clarifying) that|that makes sense|"
+    r"got it|understood|great|interesting|good answer|okay|ok|"
+    r"let['’]s (?:explore another area|move to another area|explore that a little more))"
+    r"(?:[.!,:;…–—-]+\s*|$)", re.IGNORECASE,
+)
+
+
+def direct_question(text: str) -> str:
+    """Keep the substantive wording, including any candidate-specific setup."""
+    remaining = text.strip()
+    while match := _LEAD_IN.match(remaining):
+        remaining = remaining[match.end():]
+    return remaining
+
+
 def _normalize(value: str) -> str:
     return " ".join(re.findall(r"\w+", value.casefold()))
 
@@ -46,7 +64,7 @@ def flatten_question_bank(blueprint: dict[str, Any]) -> list[dict[str, Any]]:
                     "question_id": f"{category.upper()}-{index:02d}",
                     "section_category": category.upper(),
                     "section_title": section_title,
-                    "question": str(question["question"]),
+                    "question": direct_question(str(question["question"])) or str(question["question"]),
                     "difficulty": str(question.get("difficulty", "MEDIUM")),
                     "expected_topics": list(question.get("expected_topics") or []),
                     "follow_up_questions": list(question.get("follow_up_questions") or []),

@@ -66,6 +66,7 @@ export interface QuestionResponse {
   runtime_version: number;
   deadline_at: string | null;
   managed_speech: boolean;
+  managed_tts: boolean;
   turn_number: number;
   section_title: string;
   question: string;

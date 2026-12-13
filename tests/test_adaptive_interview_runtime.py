@@ -10,6 +10,7 @@ from app.core.enums import InterviewDifficulty, InterviewStatus
 from app.services import interview_service
 from app.services.interview_runtime.controller import build_interview_controller_context
 from app.services.interview_runtime.question_selector import (
+    direct_question,
     flatten_question_bank,
     select_next_question,
 )
@@ -17,6 +18,18 @@ from app.services.interview_runtime.state import (
     create_initial_runtime_state,
     question_response,
 )
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Thanks for explaining that. Let's explore another area. What changed?", "What changed?"),
+    ("That makes sense! How did you test it?", "How did you test it?"),
+    ("Got it. That makes sense.", ""),
+    ("What makes you think that makes sense?", "What makes you think that makes sense?"),
+    ("Great expectations aside, what happened?", "Great expectations aside, what happened?"),
+    ("You mentioned Redis. Why Redis?", "You mentioned Redis. Why Redis?"),
+])
+def test_direct_question(text, expected):
+    assert direct_question(text) == expected
 
 
 @pytest.fixture
@@ -209,6 +222,7 @@ def test_advance_uses_deterministic_selector_and_skips_model_question_selection(
 
     assert result["action"] == "ADVANCE"
     assert result["current_question"].question == "How would you validate a communication protocol implementation?"
+    assert result["current_question"].interviewer_message == ""
     assert result["current_question"].question_type == "MAIN"
     assert saved["next_state"]["completed_main_question_ids"][-1] == "TECHNICAL-01"
     assert saved["turn_number"] == 1
@@ -227,6 +241,7 @@ def test_probe_limit_is_enforced_by_backend(monkeypatch, blueprint):
     result = interview_service.submit_answer(object(), session_id, "I would inspect the memory map.")
 
     assert result["action"] == "ADVANCE"
+    assert result["current_question"].interviewer_message == ""
     assert result["current_question"].question_type == "MAIN"
     assert saved["next_state"]["probe_count"] == 0
 
@@ -261,6 +276,7 @@ def test_live_provider_failure_falls_back_to_next_planned_question(monkeypatch, 
 
     assert result["interview_completed"] is False
     assert result["action"] == "ADVANCE"
+    assert result["current_question"].interviewer_message == ""
     assert result["current_question"].question_type == "MAIN"
 
 

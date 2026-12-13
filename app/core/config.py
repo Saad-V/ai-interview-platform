@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     sarvam_live_stream: bool = True
     sarvam_speech_enabled: bool = True
     sarvam_speech_pricing_plan: Literal["payg", "pro", "growth", "business"] = "payg"
-    sarvam_tts_model: Literal["bulbul:v4-flash", "bulbul:v3"] = "bulbul:v4-flash"
-    sarvam_tts_speaker: str | None = None
+    inworld_api_key: str | None = None
+    inworld_voice_id: str = "Ashley"
     sarvam_speech_segment_seconds: int = Field(default=90, ge=15, le=180)
     interview_preparation_lease_seconds: int = Field(default=600, ge=300, le=1800)
     sarvam_max_output_tokens: int = Field(default=2048, gt=0, le=16384)

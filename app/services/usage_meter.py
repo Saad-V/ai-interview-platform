@@ -74,7 +74,7 @@ def record_provider_usage(model: str, body: dict, outcome: str):
 
 
 def record_metered_usage(
-    model: str, quantities: dict[str, int | float], outcome: str, request_id: str | None = None, *, confirmed: bool = True,
+    model: str, quantities: dict[str, int | float], outcome: str, request_id: str | None = None, *, confirmed: bool = True, provider: str = "sarvam",
 ):
     data = scope.get()
     if data is None:
@@ -92,14 +92,14 @@ def record_metered_usage(
                 if count == 0 or unit == "reasoning_tokens":
                     continue
                 rate = db.scalar(select(ProviderRate).where(
-                    ProviderRate.provider == "sarvam", ProviderRate.model == model, ProviderRate.unit == unit,
+                    ProviderRate.provider == provider, ProviderRate.model == model, ProviderRate.unit == unit,
                     ProviderRate.effective_at <= now,
                 ).order_by(ProviderRate.effective_at.desc()).limit(1))
                 if rate is not None:
                     price = rate.price_microrupees
                     rates[unit] = {"id": str(rate.id), "microrupees_per_million": price}
                 else:
-                    price = published_rate(model, unit, now, settings.sarvam_speech_pricing_plan)
+                    price = published_rate(model, unit, now, settings.sarvam_speech_pricing_plan) if provider == "sarvam" else None
                     if price is None:
                         priced = False
                         continue
@@ -107,7 +107,7 @@ def record_metered_usage(
                 numerator += Decimal(str(count)) * price
             db.add(ProviderUsage(
                 organization_id=data.organization_id, student_id=data.student_id, campaign_id=data.campaign_id,
-                session_id=data.session_id, operation=data.operation, provider="sarvam", model=model,
+                session_id=data.session_id, operation=data.operation, provider=provider, model=model,
                 provider_request_id=request_id,
                 outcome=outcome, quantities=quantities, rate_snapshot=rates,
                 cost_nanorupees=int((numerator / 1000).to_integral_value(rounding=ROUND_HALF_UP)) if priced else None,

@@ -1,4 +1,4 @@
-"""Bounded connections to Sarvam speech endpoints for a verified interview turn."""
+"""Bounded connections to Sarvam recognition and Inworld synthesis for a verified interview turn."""
 
 import base64
 import json
@@ -15,6 +15,7 @@ from sqlalchemy import select, update
 from websockets.asyncio.client import connect
 
 from app.core.config import settings
+from app.services.interview_runtime.question_selector import direct_question
 from app.core.enums import InterviewStatus
 from app.db.session import session_local
 from app.models.interview_event import InterviewSpeechLease
@@ -24,6 +25,7 @@ from app.services.interview_runtime.state import elapsed_seconds
 from app.services.organization_access import interview_visible_to
 from app.services.usage_meter import UsageScope, record_metered_usage, session_scope, track_usage
 
+TTS_MODEL = "inworld-tts-2-flash"
 STT_MODEL = "saaras:v4"
 SAMPLE_RATE = 16_000
 PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
@@ -62,7 +64,7 @@ def take_lease(session_id: uuid.UUID, user_id: uuid.UUID, version: int, channel:
         seconds = min(settings.sarvam_speech_segment_seconds if channel == "stt" else 25, remaining)
         lease = VoiceLease(
             uuid.uuid4(), session_id, version, session_scope(db, interview, f"speech_{channel}"),
-            " ".join(part for part in (question.get("interviewer_message"), question["question"]) if part), seconds,
+            direct_question(question["question"]) or question["question"], seconds,
         )
         if row:
             expires = row.expires_at
@@ -89,7 +91,10 @@ def finalize_speech(
 ):
     try:
         with track_usage(lease.scope):
-            record_metered_usage(model, quantities, outcome, request_id, confirmed=confirmed)
+            record_metered_usage(
+                model, quantities, outcome, request_id, confirmed=confirmed,
+                provider="inworld" if channel == "tts" else "sarvam",
+            )
         record_interview_event(lease.session_id, lease.version, f"speech.{channel}", outcome=outcome, **metrics)
     finally:
         with session_local.begin() as db:
@@ -135,13 +140,29 @@ def billed_seconds(message: dict) -> int | float | None:
     return None
 
 
-def synthesizer_payload(lease: VoiceLease, language: str):
-    speaker = settings.sarvam_tts_speaker or ("shubh_enhi_ads" if settings.sarvam_tts_model == "bulbul:v4-flash" else "shubh")
+def synthesizer_payload(lease: VoiceLease):
+    # The streaming endpoint accepts up to 4,000 UTF-16 code units.
     return {
-        "text": lease.text[:3500], "model": settings.sarvam_tts_model, "speaker": speaker,
-        "language_code": "hi-IN" if language == "hi-IN" else "en-IN",
-        "speech_sample_rate": SAMPLE_RATE, "output_audio_codec": "linear16", "enable_cached_responses": True,
+        "text": lease.text.encode("utf-16-le")[:8000].decode("utf-16-le", errors="ignore"),
+        "modelId": TTS_MODEL,
+        "voiceId": settings.inworld_voice_id,
+        "audioConfig": {"audioEncoding": "PCM", "sampleRateHertz": SAMPLE_RATE},
     }
+
+
+def decode_synthesis_line(line: str) -> tuple[bytes, int | None]:
+    message = json.loads(line)
+    result = message.get("result") if isinstance(message, dict) else None
+    if not isinstance(result, dict) or message.get("error"):
+        raise ValueError("Inworld synthesis failed.")
+    usage = result.get("usage", {})
+    count = usage.get("processedCharactersCount") if isinstance(usage, dict) else None
+    if count is not None and (type(count) is not int or count < 0):
+        raise ValueError("Invalid synthesis usage.")
+    audio = result.get("audioContent", "")
+    if not isinstance(audio, str):
+        raise ValueError("Invalid synthesis audio.")
+    return base64.b64decode(audio, validate=True), count
 
 
 def connect_synthesizer():

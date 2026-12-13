@@ -21,6 +21,7 @@ class QuestionResponse(BaseModel):
     runtime_version: int = 0
     deadline_at: datetime | None = None
     managed_speech: bool = False
+    managed_tts: bool = False
     sections: list[tuple[str, int, int]] = Field(default_factory=list)
     section_category: str | None = None
 

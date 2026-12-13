@@ -212,28 +212,33 @@ async def close_client(client: WebSocket, code: int = 1000):
 
 @router.post("/{session_id}/speak")
 def speak(payload: VoiceRequest, interview: InterviewSession = Depends(require_playable_interview)):
-    check_enabled()
+    if not settings.inworld_api_key:
+        raise HTTPException(503, "Inworld speech is unavailable. Use browser voice.")
     lease = speech.take_lease(interview.id, interview.user_id, payload.runtime_version, "tts")
-    request_body = speech.synthesizer_payload(lease, payload.language)
+    request_body = speech.synthesizer_payload(lease)
 
     async def audio_stream():
         started = monotonic()
         first_audio_ms = None
         outcome, request_id = "interrupted", None
+        characters = None
         accepted = False
         try:
             async with asyncio.timeout(lease.seconds):
                 async with speech.connect_synthesizer() as client:
                     async with client.stream(
-                        "POST", "https://api.sarvam.ai/text-to-speech/stream", json=request_body,
-                        headers={"api-subscription-key": settings.sarvam_api_key},
+                        "POST", "https://api.inworld.ai/tts/v1/voice:stream", json=request_body,
+                        headers={"Authorization": f"Basic {settings.inworld_api_key}"},
                     ) as upstream:
                         upstream.raise_for_status()
-                        if upstream.headers.get("content-type", "").split(";")[0] != "audio/pcm":
-                            raise ValueError("Unexpected synthesis codec.")
                         request_id = upstream.headers.get("x-request-id")
                         accepted = True
-                        async for chunk in upstream.aiter_bytes():
+                        async for line in upstream.aiter_lines():
+                            if not line.strip():
+                                continue
+                            chunk, count = speech.decode_synthesis_line(line)
+                            if count is not None:
+                                characters = (characters or 0) + count
                             if chunk:
                                 if first_audio_ms is None:
                                     first_audio_ms = round((monotonic() - started) * 1000)
@@ -245,9 +250,9 @@ def speak(payload: VoiceRequest, interview: InterviewSession = Depends(require_p
             # Shield cleanup so an interrupted playback still releases the lease.
             with anyio.CancelScope(shield=True):
                 await run_in_threadpool(
-                    speech.finalize_speech, lease, "tts", request_body["model"],
-                    {"tts_characters": len(request_body["text"]) if accepted else 0},
-                    outcome, {"first_audio_ms": first_audio_ms}, request_id, confirmed=accepted,
+                    speech.finalize_speech, lease, "tts", speech.TTS_MODEL,
+                    {"tts_characters": characters if characters is not None else (len(request_body["text"]) if accepted else 0)},
+                    outcome, {"first_audio_ms": first_audio_ms}, request_id, confirmed=characters is not None and outcome == "completed",
                 )
 
     return StreamingResponse(audio_stream(), media_type="audio/pcm", headers={

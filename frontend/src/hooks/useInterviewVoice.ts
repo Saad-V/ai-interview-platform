@@ -261,7 +261,7 @@ export function useInterviewVoice(sessionId: string, onDraft: (answer: string, m
         onStart: heard, onEnd: ended, language: language === 'hi-IN' ? 'hi-IN' : 'en-IN',
       });
     };
-    if (question.managed_speech && !browserPlayback.current) {
+    if (question.managed_tts && !browserPlayback.current) {
       unlockAudio();
       if (audioContext.current) {
         void playManagedSpeech({

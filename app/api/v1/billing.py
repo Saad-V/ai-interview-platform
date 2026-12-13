@@ -57,7 +57,7 @@ class PolicyData(BaseModel):
 
 
 class RateData(BaseModel):
-    provider: Literal["sarvam"] = "sarvam"
+    provider: Literal["sarvam", "inworld"] = "sarvam"
     model: str = Field(min_length=1, max_length=100)
     unit: Literal["input_tokens", "cached_input_tokens", "output_tokens", "stt_seconds", "tts_characters", "embedding_tokens", "document_pages"]
     price_microrupees: int = Field(ge=0, le=1_000_000_000_000_000)
