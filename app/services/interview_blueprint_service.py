@@ -1,7 +1,7 @@
 import uuid
 
 from sqlalchemy.orm import Session
-from app.core.config import settings
+from app.ai.llm import last_model
 from app.ai.llm import generate_structured_output
 from app.ai.prompts import (
     INTERVIEW_BLUEPRINT_SYSTEM_PROMPT,
@@ -55,6 +55,6 @@ def save_interview_blueprint(
     blueprint_create = InterviewBlueprintCreate(
         interview_session_id=interview_session_id,
         blueprint_json=blueprint.model_dump(),
-        model_used=settings.gemini_model
+        model_used=last_model()
     )
     return repository.create(db=db, blueprint=blueprint_create)

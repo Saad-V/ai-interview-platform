@@ -1,3 +1,4 @@
+from functools import lru_cache
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
@@ -11,6 +12,7 @@ from google.genai import errors, types
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.ai import providers
 
 MAX_RETRIES = 3
 INITIAL_DELAY = 5
@@ -18,13 +20,16 @@ logger = logging.getLogger(__name__)
 
 
 class AIServiceUnavailable(RuntimeError):
-    """The configured Gemini models could not serve the request temporarily."""
+    """The configured AI providers could not serve the request temporarily."""
 
 
 T = TypeVar("T", bound=BaseModel)
 
-primary_client = genai.Client(api_key=settings.gemini_api_key)
-secondary_client = genai.Client(api_key=settings.gemini_api_key_2) if settings.gemini_api_key_2 else primary_client
+_model = ContextVar("ai_model", default="unknown")
+
+
+def last_model():
+    return _model.get()
 
 
 _deadline: ContextVar[float | None] = ContextVar("ai_deadline", default=None)
@@ -58,9 +63,15 @@ def _build_model_sequence() -> list[str]:
 
 
 def _client_for_attempt(attempt: int) -> genai.Client:
-    if attempt == 0 or not settings.gemini_api_key_2:
-        return primary_client
-    return secondary_client
+    key = (settings.gemini_api_key_2 if attempt else "") or settings.gemini_api_key
+    if not key:
+        raise AIServiceUnavailable("Gemini is not configured")
+    return _gemini_client(key)
+
+
+@lru_cache(maxsize=2)
+def _gemini_client(key):
+    return genai.Client(api_key=key)
 
 
 def _try_generate(
@@ -109,13 +120,25 @@ def generate_structured_output(
     response_schema: Type[T],
     temperature: float = 0.2,
 ) -> T:
+    _model.set("unknown")
+    if settings.ai_provider == "groq":
+        for route in providers.routes(response_schema):
+            if providers.cooling(route):
+                continue
+            result = providers.request(route, system_prompt, user_prompt, response_schema,
+                                       temperature, _timeout_ms() / 1000)
+            if result is not None:
+                _model.set(f"{route.name}:{route.model}")
+                return result
+        raise AIServiceUnavailable("No configured chat provider could serve this request")
+
     last_transient_error: Exception | None = None
     last_missing_model: errors.ClientError | None = None
 
     for model in _build_model_sequence():
         for attempt in range(MAX_RETRIES):
             try:
-                return _try_generate(
+                result = _try_generate(
                     client=_client_for_attempt(attempt),
                     model=model,
                     system_prompt=system_prompt,
@@ -123,6 +146,8 @@ def generate_structured_output(
                     response_schema=response_schema,
                     temperature=temperature,
                 )
+                _model.set("gemini:" + model)
+                return result
             except (errors.APIError, httpx.TransportError) as exc:
                 if isinstance(exc, errors.ClientError) and exc.code == 404:
                     last_missing_model = exc
