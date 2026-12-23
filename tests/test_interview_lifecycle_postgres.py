@@ -125,6 +125,8 @@ def interview(postgres, monkeypatch):
 
 @pytest.fixture
 def gemini(monkeypatch):
+    monkeypatch.setattr(settings, "ai_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "dummy")
     def generate(*, response_schema, **kwargs):
         if response_schema is InterviewReportNarrativeSchema:
             return response_schema(summary="Used constraints.")
@@ -333,12 +335,18 @@ def test_preparation_retries_same_uploads_and_replays_ready(postgres, interview,
     parsing = threading.Event()
     unblock = threading.Event()
 
-    def finish_job(_text):
+    def finish_stage(*args, **kwargs):
         parsing.set()
         assert unblock.wait(timeout=10)
         return JobProfileSchema()
 
-    job.side_effect = finish_job
+    if database_failure:
+        def finish_blueprint(**kwargs):
+            finish_stage()
+            return Mock(model_dump=blueprint)
+        monkeypatch.setattr(interview_service, "generate_interview_blueprint", finish_blueprint)
+    else:
+        job.side_effect = finish_stage
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(client.post, path, headers=headers)
         try:
@@ -353,8 +361,8 @@ def test_preparation_retries_same_uploads_and_replays_ready(postgres, interview,
         session = db.get(InterviewSession, session_id)
         assert session.status == InterviewStatus.READY
         assert session.interview_blueprint is not None
-    assert candidate.call_count == 2
-    assert job.call_count == 2
+    assert candidate.call_count == 1
+    assert job.call_count == (1 if database_failure else 2)
     begin_path = f"/api/v1/interview-sessions/{session_id}/begin"
     first_question = client.post(begin_path, headers=headers)
     assert first_question.status_code == 200
@@ -413,3 +421,51 @@ def test_stale_preparation_can_be_reclaimed_without_late_writes(postgres, interv
     generate.assert_called_once()
     with Session(postgres) as db:
         assert db.get(InterviewSession, session_id).status == InterviewStatus.READY
+
+
+def test_pdf_preparation_with_provider_timeout(postgres, interview, tmp_path, monkeypatch):
+    import json
+    import fitz
+    import httpx
+    from app.ai import providers
+    from app.core.interview_design import SECTION_WEIGHTS
+
+    client, session_id, headers, _ = interview
+    monkeypatch.setattr(settings, "ai_provider", "groq")
+    monkeypatch.setattr(settings, "groq_api_key", "test")
+    monkeypatch.setattr(settings, "cloudflare_fallback_enabled", True)
+    monkeypatch.setattr(settings, "cloudflare_account_id", "a" * 32)
+    monkeypatch.setattr(settings, "cloudflare_api_token", "test")
+    monkeypatch.setattr(providers, "_failures", {})
+    with Session(postgres) as db:
+        session = db.get(InterviewSession, session_id)
+        session.status = InterviewStatus.CREATED
+        session.interview_blueprint = session.job_profile = session.candidate_profile = None
+        for row, content in [(session.resume, "Python student"), (session.job_description, "API intern")]:
+            row.storage_path = str(tmp_path / row.original_filename)
+            with fitz.open() as pdf:
+                pdf.new_page().insert_text((50, 60), content)
+                pdf.save(row.storage_path)
+        db.commit()
+
+    question = blueprint()["sections"][0]["questions"][0]
+    plan = dict(duration_minutes=10, difficulty="MEDIUM", interview_instructions="Answer clearly.",
+                sections=[dict(category=k, title=k, objective="Evaluate", weight=w, questions=[
+                    dict(question, max_score=10, question=f"Discuss database integrity for {k}.")
+                ]) for k, w in SECTION_WEIGHTS.items()])
+
+    def reply(data):
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(data)}}]})
+
+    post = Mock(side_effect=[reply({"summary": "Python student"}), httpx.ReadTimeout("slow"),
+                             reply({"role": "API intern"}), reply(plan)])
+    monkeypatch.setattr(providers.httpx, "post", post)
+    result = client.post(f"/api/v1/interview-sessions/{session_id}/start", headers=headers)
+    assert result.status_code == 200, result.text
+    assert post.call_count == 4
+    assert "api.cloudflare.com" in post.call_args_list[2].args[0]
+    assert "API intern" in post.call_args_list[2].kwargs["json"]["messages"][1]["content"]
+    with Session(postgres) as db:
+        session = db.get(InterviewSession, session_id)
+        assert session.status == InterviewStatus.READY
+        assert session.interview_blueprint.model_used == "groq:" + settings.groq_model

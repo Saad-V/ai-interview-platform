@@ -14,10 +14,15 @@ class FakeResponse:
 
 
 class GenerateStructuredOutputTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("app.ai.llm.settings.ai_provider", "gemini"))
+        self.enterContext(patch("app.ai.llm.settings.gemini_api_key", "dummy"))
+
     def test_falls_back_to_json_text_when_parsed_output_missing(self):
         fake_response = FakeResponse(parsed=None, text='{"summary": "Recovered from text"}')
 
-        with patch("app.ai.llm.primary_client.models.generate_content", return_value=fake_response):
+        with patch("app.ai.llm._client_for_attempt") as client:
+            client.return_value.models.generate_content.return_value = fake_response
             result = generate_structured_output(
                 system_prompt="system",
                 user_prompt="user",

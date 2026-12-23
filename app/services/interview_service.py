@@ -1,3 +1,5 @@
+from pydantic import ValidationError
+from app.ai.schemas import CandidateProfileSchema, JobProfileSchema
 import logging
 import uuid
 from contextlib import contextmanager
@@ -24,7 +26,7 @@ from app.schemas.interview_session import InterviewSessionCreate
 from app.repositories.interview_repository import InterviewRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.repositories.job_description_repository import JobDescriptionRepository
-from app.core.config import settings
+from app.ai.llm import last_model
 from app.core.interview_design import (
     RUBRIC_VERSION,
     calculate_report_scores,
@@ -196,6 +198,15 @@ def get_interview_turn_history(
     return history
 
 
+def _saved_profile(row, schema):
+    if row is None or not isinstance(row.profile_json, dict) or not row.profile_json:
+        return None
+    try:
+        return schema.model_validate(row.profile_json)
+    except ValidationError:
+        return None
+
+
 @preparation_budget()
 def start_interview(
     db: Session,
@@ -262,43 +273,50 @@ def start_interview(
         job_path = Path(job_description.storage_path)
         duration = interview.planned_duration_minutes
         difficulty = interview.difficulty
-        db.commit()
-        resume_text = extract_text(resume_path)
-        job_description_text = extract_text(job_path)
-        stage = "candidate profile"
-        logger.info("Preparing %s for %s", stage, interview_session_id)
-
-        with _ai_request():
-            candidate_profile = generate_candidate_profile(resume_text)
-
-        check_owner()
-        candidate_profile_repository.create_or_update(
-            db=db,
-            candidate_profile=CandidateProfileCreate(
-                interview_session_id=interview_session_id,
-                profile_json=candidate_profile.model_dump(),
-            ),
+        candidate_profile = _saved_profile(
+            candidate_profile_repository.get_by_session_id(db, interview_session_id),
+            CandidateProfileSchema,
         )
-
-        # ---------------- Job Description ----------------
-
-        db.commit()  # Release the transaction opened by refresh().
-        stage = "job profile"
-        logger.info("Preparing %s for %s", stage, interview_session_id)
-
-        with _ai_request():
-            job_profile = generate_job_profile(job_description_text)
-
-        check_owner()
-        job_profile_repository.create_or_update(
-            db=db,
-            job_profile=JobProfileCreate(
-                interview_session_id=interview_session_id,
-                profile_json=job_profile.model_dump(),
-            ),
+        job_profile = _saved_profile(
+            job_profile_repository.get_by_session_id(db, interview_session_id),
+            JobProfileSchema,
         )
-
         db.commit()
+
+        if candidate_profile is None:
+            stage = "candidate profile"
+            logger.info("Preparing %s for %s", stage, interview_session_id)
+
+            with _ai_request():
+                candidate_profile = generate_candidate_profile(extract_text(resume_path))
+
+            check_owner()
+            candidate_profile_repository.create_or_update(
+                db=db,
+                candidate_profile=CandidateProfileCreate(
+                    interview_session_id=interview_session_id,
+                    profile_json=candidate_profile.model_dump(),
+                ),
+            )
+            db.commit()
+
+        if job_profile is None:
+            stage = "job profile"
+            logger.info("Preparing %s for %s", stage, interview_session_id)
+
+            with _ai_request():
+                job_profile = generate_job_profile(extract_text(job_path))
+
+            check_owner()
+            job_profile_repository.create_or_update(
+                db=db,
+                job_profile=JobProfileCreate(
+                    interview_session_id=interview_session_id,
+                    profile_json=job_profile.model_dump(),
+                ),
+            )
+            db.commit()
+
         stage = "blueprint"
         logger.info("Preparing %s for %s", stage, interview_session_id)
 
@@ -316,7 +334,7 @@ def start_interview(
             blueprint=InterviewBlueprintCreate(
                 interview_session_id=interview_session_id,
                 blueprint_json=blueprint.model_dump(),
-                model_used=settings.gemini_model,
+                model_used=last_model(),
             ),
         )
 

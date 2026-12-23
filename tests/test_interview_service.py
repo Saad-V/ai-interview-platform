@@ -162,6 +162,7 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda _: None)
 
     captured = {}
+    monkeypatch.setattr(interview_service, "last_model", lambda: "groq:test-model")
 
     monkeypatch.setattr(
         interview_service.candidate_profile_repository,
@@ -194,7 +195,7 @@ def test_start_interview_sets_model_used_for_blueprint(monkeypatch):
 
     assert result == {"Message": "Interview Session Started Successfully"}
     assert isinstance(captured["blueprint"], InterviewBlueprintCreate)
-    assert captured["blueprint"].model_used == interview_service.settings.gemini_model
+    assert captured["blueprint"].model_used == "groq:test-model"
 
 
 def test_start_interview_returns_503_when_ai_service_is_unavailable(monkeypatch):
