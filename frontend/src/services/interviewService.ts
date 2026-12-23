@@ -17,7 +17,7 @@ export const interviewService = {
 
   startPreparation: async (sessionId: string): Promise<StartPreparationResponse> => {
     const response = await api.post<StartPreparationResponse>(
-      `/interview-sessions/${sessionId}/start`
+      `/interview-sessions/${sessionId}/start`, undefined, { timeout: 360_000 }
     );
     return response.data;
   },
@@ -50,6 +50,9 @@ export function getInterviewError(error: unknown, fallback: string) {
     typeof detail === 'object' && detail?.code === 'ai_unavailable';
   if (aiUnavailable) {
     return { message: detail.message || fallback, aiUnavailable };
+  }
+  if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+    return { message: 'Preparation timed out. Retry this session to check whether it finished or restart preparation.', aiUnavailable };
   }
   if (!error.response) {
     return { message: 'The server response could not be confirmed. Please try again.', aiUnavailable };

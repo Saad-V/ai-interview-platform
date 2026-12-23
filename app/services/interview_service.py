@@ -1,10 +1,11 @@
+import logging
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.ai.llm import AIServiceUnavailable
+from app.ai.llm import AIServiceUnavailable, preparation_budget
 from app.models.conversation_turn import ConversationTurn
 from app.models.interview_session import InterviewSession
 from app.repositories.candidate_profile_repository import CandidateProfileRepository
@@ -195,6 +196,7 @@ def get_interview_turn_history(
     return history
 
 
+@preparation_budget()
 def start_interview(
     db: Session,
     interview_session_id: uuid.UUID,
@@ -214,9 +216,8 @@ def start_interview(
     if interview.status == InterviewStatus.READY:
         return success
 
-    if not interview_repository.transition_status(
-        db, interview_session_id, InterviewStatus.CREATED, InterviewStatus.PARSING
-    ):
+    claimed_at = interview_repository.claim_preparation(db, interview_session_id)
+    if claimed_at is None:
         db.rollback()
         interview = interview_repository.get_by_id(db, interview_session_id)
         if interview is not None and interview.status == InterviewStatus.READY:
@@ -227,6 +228,13 @@ def start_interview(
         )
     db.commit()
 
+    logger = logging.getLogger(__name__)
+
+    def check_owner():
+        if not interview_repository.owns_preparation(db, interview_session_id, claimed_at):
+            raise HTTPException(status_code=409, detail="Another attempt took over preparation.")
+
+    stage = "documents"
     try:
         resume = resume_repository.get_by_session_id(
             db, interview_session_id
@@ -250,11 +258,20 @@ def start_interview(
 
         # ---------------- Resume ----------------
 
-        resume_text = extract_text(Path(resume.storage_path))
+        resume_path = Path(resume.storage_path)
+        job_path = Path(job_description.storage_path)
+        duration = interview.planned_duration_minutes
+        difficulty = interview.difficulty
+        db.commit()
+        resume_text = extract_text(resume_path)
+        job_description_text = extract_text(job_path)
+        stage = "candidate profile"
+        logger.info("Preparing %s for %s", stage, interview_session_id)
 
         with _ai_request():
             candidate_profile = generate_candidate_profile(resume_text)
 
+        check_owner()
         candidate_profile_repository.create_or_update(
             db=db,
             candidate_profile=CandidateProfileCreate(
@@ -265,13 +282,14 @@ def start_interview(
 
         # ---------------- Job Description ----------------
 
-        job_description_text = extract_text(
-            Path(job_description.storage_path)
-        )
+        db.commit()  # Release the transaction opened by refresh().
+        stage = "job profile"
+        logger.info("Preparing %s for %s", stage, interview_session_id)
 
         with _ai_request():
             job_profile = generate_job_profile(job_description_text)
 
+        check_owner()
         job_profile_repository.create_or_update(
             db=db,
             job_profile=JobProfileCreate(
@@ -280,16 +298,19 @@ def start_interview(
             ),
         )
 
-        # ---------------- Blueprint ----------------
+        db.commit()
+        stage = "blueprint"
+        logger.info("Preparing %s for %s", stage, interview_session_id)
 
         with _ai_request():
             blueprint = generate_interview_blueprint(
                 candidate_profile=candidate_profile,
                 job_profile=job_profile,
-                duration_minutes=interview.planned_duration_minutes,
-                difficulty=interview.difficulty,
+                duration_minutes=duration,
+                difficulty=difficulty,
             )
 
+        check_owner()
         interview_blueprint_repository.create_or_update(
             db=db,
             blueprint=InterviewBlueprintCreate(
@@ -299,6 +320,7 @@ def start_interview(
             ),
         )
 
+        check_owner()
         interview_repository.update_status(
             db=db,
             interview_session_id=interview_session_id,
@@ -306,11 +328,13 @@ def start_interview(
         )
 
         return success
-    except Exception:
+    except Exception as exc:
+        logger.warning("Preparation failed for %s during %s (%s)", interview_session_id, stage, type(exc).__name__)
         db.rollback()
-        interview_repository.transition_status(
-            db, interview_session_id, InterviewStatus.PARSING, InterviewStatus.CREATED
-        )
+        if interview_repository.owns_preparation(db, interview_session_id, claimed_at):
+            interview_repository.transition_status(
+                db, interview_session_id, InterviewStatus.PARSING, InterviewStatus.CREATED
+            )
         db.commit()
         raise
 

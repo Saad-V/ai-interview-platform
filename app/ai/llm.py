@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import logging
 import time
@@ -23,6 +25,28 @@ T = TypeVar("T", bound=BaseModel)
 
 primary_client = genai.Client(api_key=settings.gemini_api_key)
 secondary_client = genai.Client(api_key=settings.gemini_api_key_2) if settings.gemini_api_key_2 else primary_client
+
+
+_deadline: ContextVar[float | None] = ContextVar("ai_deadline", default=None)
+
+
+@contextmanager
+def preparation_budget():
+    token = _deadline.set(time.monotonic() + 300)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def _timeout_ms() -> int:
+    deadline = _deadline.get()
+    if deadline is None:
+        return 90_000
+    remaining = int(1000 * (deadline - time.monotonic()))
+    if remaining <= 0:
+        raise AIServiceUnavailable("Preparation deadline reached")
+    return min(90_000, remaining)
 
 
 def _build_model_sequence() -> list[str]:
@@ -52,6 +76,9 @@ def _try_generate(
         model=model,
         contents=user_prompt,
         config=types.GenerateContentConfig(
+            http_options=types.HttpOptions(
+                timeout=_timeout_ms(), retry_options=types.HttpRetryOptions(attempts=1)
+            ),
             system_instruction=system_prompt,
             response_mime_type="application/json",
             response_schema=response_schema,
@@ -109,6 +136,8 @@ def generate_structured_output(
             if attempt < MAX_RETRIES - 1:
                 delay = INITIAL_DELAY * (2 ** attempt)
                 logger.warning("Gemini model %s temporarily unavailable. Retrying in %ss.", model, delay)
+                if _deadline.get() is not None and delay * 1000 >= _timeout_ms():
+                    raise AIServiceUnavailable("Preparation deadline reached")
                 time.sleep(delay)
 
     if last_transient_error is not None:
