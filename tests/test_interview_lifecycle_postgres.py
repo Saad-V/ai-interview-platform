@@ -210,7 +210,7 @@ def test_invalid_rubric_and_application_failure_are_not_reported_as_outages(post
     invalid = submit(interview, 1)
     assert invalid.status_code == 502
     assert invalid.json()["detail"]["code"] == "invalid_evaluation"
-    gemini.assert_called_once()
+    assert gemini.call_count == 2
 
     gemini.reset_mock()
     gemini.side_effect = RuntimeError("Simulated application error")
@@ -469,3 +469,32 @@ def test_pdf_preparation_with_provider_timeout(postgres, interview, tmp_path, mo
         session = db.get(InterviewSession, session_id)
         assert session.status == InterviewStatus.READY
         assert session.interview_blueprint.model_used == "groq:" + settings.groq_model
+
+
+def test_groq_repair_advances_once_and_replays(postgres, interview, monkeypatch):
+    import json
+    import httpx
+    from app.ai import providers
+
+    monkeypatch.setattr(settings, "ai_provider", "groq")
+    monkeypatch.setattr(settings, "groq_api_key", "test")
+    monkeypatch.setattr(settings, "cloudflare_fallback_enabled", False)
+    monkeypatch.setattr(providers, "_failures", {})
+
+    def reply(evidence):
+        evaluation = {
+            "criteria": [{"criterion_id": key, "awarded_score": 1, "evidence": evidence}
+                         for key in RUBRIC_MAX_SCORES],
+            "feedback": "Relevant answer.",
+            "suggested_improvement": "Add an example.",
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(evaluation)}}]})
+
+    post = Mock(side_effect=[reply("Invented quote"), reply("E1")])
+    monkeypatch.setattr(providers.httpx, "post", post)
+    success = submit(interview, 1)
+    assert success.status_code == 200
+    assert success.json()["current_question"]["turn_number"] == 2
+    assert submit(interview, 1).json() == success.json()
+    assert post.call_count == 2
+    assert_state(postgres, interview, [ANSWER])

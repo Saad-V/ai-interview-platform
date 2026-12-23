@@ -1,7 +1,11 @@
+import logging
+import re
+
 from app.ai.schemas import AnswerEvaluationSchema
 from app.ai.llm import generate_structured_output
 from app.ai.prompts import (
     INTERVIEW_EVALUATION_SYSTEM_PROMPT,
+    answer_excerpts,
     build_answer_evaluation_prompt,
 )
 from app.core.interview_design import RUBRIC_VERSION, RUBRIC_MAX_SCORES
@@ -9,7 +13,7 @@ from app.schemas.interview_history import AuditedAnswerEvaluation
 
 
 class InvalidRubricEvaluation(ValueError):
-    """Gemini returned criterion scores or evidence that violate the rubric."""
+    """The model returned criterion scores or evidence that violate the rubric."""
 
 
 def evaluate_answer(
@@ -23,13 +27,33 @@ def evaluate_answer(
         candidate_answer=candidate_answer,
     )
 
-    evaluation: AnswerEvaluationSchema = generate_structured_output(
-        system_prompt=INTERVIEW_EVALUATION_SYSTEM_PROMPT,
-        user_prompt=user_prompt,
-        response_schema=AnswerEvaluationSchema,
-        temperature=0.0,
-    )
+    for attempt in (1, 2):
+        evaluation = generate_structured_output(
+            system_prompt=INTERVIEW_EVALUATION_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            response_schema=AnswerEvaluationSchema,
+            temperature=0.0,
+        )
+        try:
+            return _audit(question, candidate_answer, evaluation)
+        except InvalidRubricEvaluation as exc:
+            # Validation messages contain only fixed rules and enum values.
+            logging.getLogger(__name__).warning(
+                "Rubric rejection attempt=%d rule=%s", attempt, exc
+            )
+            if attempt == 2:
+                raise
+            user_prompt += (
+                f"\nPrevious evaluation failed validation: {exc}\n"
+                "Re-evaluate all four criteria. Use only one existing excerpt ID "
+                "per evidence field, or zero points with 'Not present in the answer.'. "
+                "Maximum scores: ACCURACY 4, COVERAGE 2, REASONING 2, COMMUNICATION 2."
+            )
 
+
+def _audit(question: dict, candidate_answer: str,
+           evaluation: AnswerEvaluationSchema) -> AuditedAnswerEvaluation:
+    excerpts = answer_excerpts(candidate_answer)
     expected_criteria = {
         point["criterion_id"]: point
         for point in question["evaluation_points"]
@@ -48,7 +72,11 @@ def evaluate_answer(
             raise InvalidRubricEvaluation(f"{criterion_id} score exceeds its {maximum_score}-point limit.")
 
         evidence = criterion.evidence.strip()
-        if evidence != "Not present in the answer.":
+        if re.fullmatch(r"E[0-9]+", evidence):
+            if evidence not in excerpts:
+                raise InvalidRubricEvaluation(f"{criterion_id} must use an existing excerpt ID.")
+            evidence = excerpts[evidence]
+        elif evidence != "Not present in the answer.":
             normalized_answer = " ".join(candidate_answer.casefold().split())
             normalized_evidence = " ".join(evidence.casefold().split()).strip("\"'")
             if not normalized_evidence or normalized_evidence not in normalized_answer:
