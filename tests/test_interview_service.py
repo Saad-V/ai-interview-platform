@@ -605,3 +605,26 @@ def test_submit_answer_response_normalizes_final_report_scores():
         "total_maximum_score": None,
         "question_count": None,
     }
+
+
+def test_active_preparation_cannot_be_started_twice(monkeypatch):
+    repo = interview_service.interview_repository
+    monkeypatch.setattr(repo, "get_by_id", Mock(return_value=SimpleNamespace(status=InterviewStatus.PARSING)))
+    monkeypatch.setattr(repo, "claim_preparation", Mock(return_value=None))
+    with pytest.raises(HTTPException) as error:
+        interview_service.start_interview(Mock(), uuid.uuid4())
+    assert error.value.status_code == 409
+
+
+def test_preparation_budget_expires_and_is_reset(monkeypatch):
+    from app.ai import llm
+
+    clock = Mock(return_value=0)
+    monkeypatch.setattr(llm.time, "monotonic", clock)
+    with llm.preparation_budget():
+        clock.return_value = 299
+        assert llm._timeout_ms() == 1000
+        clock.return_value = 301
+        with pytest.raises(AIServiceUnavailable):
+            llm._timeout_ms()
+    assert llm._timeout_ms() == 90_000

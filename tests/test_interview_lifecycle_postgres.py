@@ -370,3 +370,46 @@ def test_lifecycle_endpoints_require_authentication_and_ownership(interview, gem
         assert client.post(path, json=body).status_code == 401
         assert client.post(path, json=body, headers=other_headers).status_code == 404
     gemini.assert_not_called()
+
+
+def test_stale_preparation_can_be_reclaimed_without_late_writes(postgres, interview, monkeypatch):
+    client, session_id, headers, _ = interview
+    path = f"/api/v1/interview-sessions/{session_id}/start"
+    with Session(postgres) as db:
+        session = db.get(InterviewSession, session_id)
+        session.status = InterviewStatus.CREATED
+        session.interview_blueprint = None
+        session.job_profile = None
+        session.candidate_profile = None
+        db.commit()
+
+    waiting = threading.Event()
+    resume = threading.Event()
+
+    def job(_text):
+        if not waiting.is_set():
+            waiting.set()
+            assert resume.wait(timeout=10)
+        return JobProfileSchema()
+
+    monkeypatch.setattr(interview_service, "extract_text", lambda path: path.name)
+    monkeypatch.setattr(interview_service, "generate_candidate_profile", lambda _: CandidateProfileSchema())
+    monkeypatch.setattr(interview_service, "generate_job_profile", job)
+    generate = Mock(return_value=Mock(model_dump=blueprint))
+    monkeypatch.setattr(interview_service, "generate_interview_blueprint", generate)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(client.post, path, headers=headers)
+        try:
+            assert waiting.wait(timeout=5)
+            assert client.post(path, headers=headers).status_code == 409
+            with postgres.begin() as connection:
+                connection.execute(text(
+                    "UPDATE interview_sessions SET updated_at = now() - interval '7 minutes' WHERE id = :id"
+                ), {"id": session_id})
+            assert client.post(path, headers=headers).status_code == 200
+        finally:
+            resume.set()
+        assert old.result(timeout=5).status_code == 409
+    generate.assert_called_once()
+    with Session(postgres) as db:
+        assert db.get(InterviewSession, session_id).status == InterviewStatus.READY

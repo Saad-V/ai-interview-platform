@@ -1,56 +1,26 @@
-import { useEffect, useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { AlertCircle, ArrowRight } from 'lucide-react';
-import StepProgress from '../components/StepProgress';
 import { useInterview } from '../hooks/useInterview';
 import { getInterviewError, interviewService } from '../services/interviewService';
-
-const PREPARATION_STEPS = [
-  { label: 'Parsing Resume', description: 'Extracting key information...' },
-  { label: 'Understanding Job Description', description: 'Analyzing requirements...' },
-  { label: 'Building Candidate Profile', description: 'Creating your AI profile...' },
-  { label: 'Building Job Profile', description: 'Mapping role expectations...' },
-  { label: 'Generating Interview Blueprint', description: 'Crafting personalized questions...' },
-  { label: 'Finalizing', description: 'Almost ready...' },
-];
-
-const STEP_INTERVAL_MS = 20_000;
 
 export default function PreparingPage() {
   const navigate = useNavigate();
   const { sessionId } = useInterview();
   const [isPreparing, setIsPreparing] = useState(false);
-  const [currentStep, setCurrentStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const requestPending = useRef(false);
-
-  // Simulate step progression only after starting
-  useEffect(() => {
-    if (!isPreparing) return;
-    const interval = setInterval(() => {
-      setCurrentStep(prev => Math.min(prev + 1, PREPARATION_STEPS.length - 1));
-    }, STEP_INTERVAL_MS);
-
-    return () => clearInterval(interval);
-  }, [isPreparing]);
 
   const handleStart = async () => {
     if (!sessionId || requestPending.current) return;
 
     requestPending.current = true;
     setIsPreparing(true);
-    setCurrentStep(0);
     setError(null);
 
     try {
       await interviewService.startPreparation(sessionId);
-
-      // Finish the progress animation
-      setCurrentStep(PREPARATION_STEPS.length - 1);
-
-      // Let the user see the completed state
-      await new Promise((resolve) => setTimeout(resolve, 1000));
 
       navigate("/interview");
     } catch (err) {
@@ -111,7 +81,7 @@ export default function PreparingPage() {
           </h1>
           <p className="text-text-secondary text-sm max-w-sm mx-auto">
             {isPreparing
-              ? "Our AI is analyzing your documents and crafting a personalized interview. This may take a couple of minutes."
+              ? "Our AI is analyzing your documents and crafting a personalized interview. This can take up to six minutes."
               : "Click the button below to start generating your personalized interview questions."
             }
           </p>
@@ -132,7 +102,10 @@ export default function PreparingPage() {
             </button>
           </motion.div>
         ) : (
-          <StepProgress steps={PREPARATION_STEPS} currentStep={currentStep} />
+          <div role="status" className="flex items-center justify-center gap-3">
+            <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+            Waiting for the interview questions…
+          </div>
         )}
       </div>
     </div>

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, func, or_, update
 from app.models.interview_session import InterviewSession
@@ -55,6 +55,34 @@ class InterviewRepository:
                 raise e
         return interview_session
     
+    def claim_preparation(self, db: Session, session_id: uuid.UUID) -> datetime | None:
+        """Atomically reclaim abandoned work after the browser's six-minute wait."""
+        statement = (
+            update(InterviewSession)
+            .where(
+                InterviewSession.id == session_id,
+                or_(
+                    InterviewSession.status == InterviewStatus.CREATED,
+                    and_(
+                        InterviewSession.status == InterviewStatus.PARSING,
+                        InterviewSession.updated_at < func.now() - timedelta(minutes=6),
+                    ),
+                ),
+            )
+            .values(status=InterviewStatus.PARSING, updated_at=func.clock_timestamp())
+            .returning(InterviewSession.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        return db.execute(statement).scalar_one_or_none()
+
+    def owns_preparation(self, db: Session, session_id: uuid.UUID, claimed_at: datetime) -> bool:
+        # Hold the row lock through the following repository write, never during AI work.
+        return db.query(InterviewSession.id).filter(
+            InterviewSession.id == session_id,
+            InterviewSession.status == InterviewStatus.PARSING,
+            InterviewSession.updated_at == claimed_at,
+        ).with_for_update().first() is not None
+
     def transition_status(
         self,
         db: Session,
