@@ -108,3 +108,47 @@ def test_evaluate_answer_rejects_points_without_evidence(monkeypatch):
             question=_question(),
             candidate_answer="No database detail.",
         )
+
+
+def test_invalid_excerpt_is_corrected_once(monkeypatch, caplog):
+    calls = []
+    answer = "I used foreign keys. I did this to enforce integrity."
+
+    def generate(**kwargs):
+        calls.append(kwargs["user_prompt"])
+        result = _evaluation()
+        for point in result.criteria:
+            point.evidence = "E1"
+        result.criteria[2].evidence = "E88" if len(calls) == 1 else "E2"
+        return result
+
+    monkeypatch.setattr(answer_evaluation_service, "generate_structured_output", generate)
+    result = answer_evaluation_service.evaluate_answer(question=_question(), candidate_answer=answer)
+    assert len(calls) == 2
+    assert '"E1": "I used foreign keys."' in calls[0]
+    assert "existing excerpt ID" in calls[1]
+    assert result.criteria[2].evidence == "I did this to enforce integrity."
+    assert result.awarded_score == 7
+    assert "foreign keys" not in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "missing", "over_limit", "unsupported"])
+def test_bad_scores_remain_rejected_after_one_retry(monkeypatch, failure):
+    from unittest.mock import Mock
+
+    result = _evaluation()
+    if failure == "duplicate":
+        result.criteria.append(result.criteria[0])
+    elif failure == "missing":
+        result.criteria.pop()
+    elif failure == "over_limit":
+        result.criteria[1].awarded_score = 3
+    else:
+        result.criteria[1].evidence = "Not present in the answer."
+    generate = Mock(return_value=result)
+    monkeypatch.setattr(answer_evaluation_service, "generate_structured_output", generate)
+    with pytest.raises(answer_evaluation_service.InvalidRubricEvaluation):
+        answer_evaluation_service.evaluate_answer(
+            question=_question(), candidate_answer="I used foreign keys to enforce integrity."
+        )
+    assert generate.call_count == 2
